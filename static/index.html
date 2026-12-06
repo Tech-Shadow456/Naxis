@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NAXIS</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app">
+  <aside>
+    <div class="brand"><span class="logo">N</span> NAXIS</div>
+    <nav id="nav">
+      <a href="#/home" data-r="home">Home</a>
+      <a href="#/market" data-r="market">Market</a>
+      <a href="#/positions" data-r="positions">Positions</a>
+      <a href="#/predictions" data-r="predictions">Predictions</a>
+      <a href="#/news" data-r="news">News</a>
+      <a href="#/learning" data-r="learning">Learning</a>
+      <a href="#/alerts" data-r="alerts">Alerts</a>
+      <a href="#/settings" data-r="settings">Settings</a>
+    </nav>
+    <div class="foot" id="foot">starting...</div>
+  </aside>
+  <main>
+    <header>
+      <input id="q" placeholder="Search a coin, e.g. SOLUSDT, then press Enter" autocomplete="off">
+      <span id="live" class="pill">connecting</span>
+      <a id="bell" href="#/alerts" class="pill">Alerts 0</a>
+    </header>
+    <div id="view"></div>
+  </main>
+</div>
+<div id="toasts"></div>
+<script src="/app.js"></script>
+</body>
+</html>

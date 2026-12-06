@@ -1,0 +1,331 @@
+"""CoinDCX public market data: safe downloading, validation and storing. No account, no keys."""
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from . import config, db
+
+
+class ApiError(Exception):
+    pass
+
+
+class SymbolNotFound(ApiError):
+    """The exchange does not list this coin."""
+
+
+STABLES = {"USDT", "USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDD", "EUR", "GBP", "AEUR", "PYUSD", "USD1"}
+
+
+class Client:
+    """Talks to CoinDCX. `fetch` can be replaced (tests use fake data instead of the internet)."""
+
+    def __init__(self, fetch=None, min_interval=0.2, price_source=None, candle_source=None):
+        self._fetch = fetch or self._http
+        self.price_source = price_source or os.environ.get("NAXIS_PRICE_SOURCE", "coindcx")
+        self.candle_source = candle_source or os.environ.get("NAXIS_CANDLE_SOURCE", "binance")
+        self.inr_rate = None
+        self._bhost = 0
+        self.min_interval = min_interval
+        self._last = 0.0
+        self._lock = threading.Lock()
+        self.pairs = {}
+        self.rejected = 0
+
+    @staticmethod
+    def _http(url, timeout=10):
+        req = urllib.request.Request(url, headers={"User-Agent": "NAXIS/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read(8_000_000).decode("utf-8")
+        except urllib.error.HTTPError as e:
+            raise IOError(f"HTTP {e.code} {e.reason}") from None
+
+    def get_json(self, url, params=None, retries=2):
+        if params:
+            url = url + "?" + urllib.parse.urlencode(params)
+        last = None
+        for attempt in range(retries + 1):
+            with self._lock:  # rate limit: never faster than min_interval between calls
+                wait = self.min_interval - (time.time() - self._last)
+                if wait > 0:
+                    time.sleep(wait)
+                self._last = time.time()
+            try:
+                return json.loads(self._fetch(url))
+            except Exception as e:  # network error, bad JSON, timeout...
+                last = e
+                time.sleep(0.5 * (attempt + 1))
+        raise ApiError(f"{url} failed: {last}")
+
+    def load_pairs(self):
+        """Map like BTCUSDT -> B-BTC_USDT. Falls back to a naming rule if the call fails."""
+        try:
+            data = self.get_json(config.API + "/exchange/v1/markets_details")
+            for d in data:
+                self.pairs[d["coindcx_name"]] = d["pair"]
+        except Exception:
+            pass
+        return len(self.pairs)
+
+    def pair_of(self, symbol):
+        if symbol in self.pairs:
+            return self.pairs[symbol]
+        if symbol.endswith("INR"):
+            return "I-" + symbol[:-3] + "_INR"
+        return "B-" + symbol[:-4] + "_USDT"
+
+    def _coindcx_tickers(self):
+        """All USDT and INR pairs. Returns (valid_rows, number_of_rejected_rows)."""
+        data = self.get_json(config.API + "/exchange/ticker")
+        if not isinstance(data, list):
+            raise ApiError("ticker: unexpected format")
+        out, bad = [], 0
+        for t in data:
+            try:
+                m = str(t["market"])
+                if not (m.endswith("USDT") or m.endswith("INR")):
+                    continue
+                price = float(t["last_price"])
+                vol = float(t.get("volume") or 0)
+                if price <= 0 or vol < 0:
+                    raise ValueError("bad numbers")
+                out.append({"symbol": m, "price": price, "bid": float(t.get("bid") or 0),
+                            "ask": float(t.get("ask") or 0), "volume_quote": vol * price,
+                            "change_24h": float(t.get("change_24_hour") or 0)})
+            except (KeyError, ValueError, TypeError):
+                bad += 1
+        self.rejected += bad
+        return out, bad
+
+    def _coindcx_candles(self, symbol, interval="5m", limit=200, use_limit=True):
+        params = {"pair": self.pair_of(symbol), "interval": interval}
+        if use_limit:
+            params["limit"] = limit
+        data = self.get_json(config.PUB + "/market_data/candles", params, retries=0)
+        if not isinstance(data, list):
+            raise ApiError("candles: unexpected format")
+        rows, seen = [], set()
+        for k in data:
+            try:
+                ts = int(k["time"])
+                ts = ts // 1000 if ts > 10 ** 11 else ts
+                o, h, l, c, v = (float(k[x]) for x in ("open", "high", "low", "close", "volume"))
+                if min(o, h, l, c) <= 0 or v < 0 or h < max(o, c, l) * 0.9999 or l > min(o, c, h) * 1.0001:
+                    raise ValueError("inconsistent candle")
+                if ts in seen:
+                    continue
+                seen.add(ts)
+                rows.append((ts, o, h, l, c, v))
+            except (KeyError, ValueError, TypeError):
+                self.rejected += 1
+        rows.sort()
+        return rows
+
+    def _coindcx_orderbook(self, symbol, depth=10):
+        """Share of buy orders among the top `depth` buy and sell orders (0.5 = balanced)."""
+        d = self.get_json(config.PUB + "/market_data/orderbook", {"pair": self.pair_of(symbol)})
+
+        def side(x, desc):
+            items = x.items() if isinstance(x, dict) else x
+            lv = sorted(((float(p), float(q)) for p, q in items), reverse=desc)[:depth]
+            return sum(q for _, q in lv)
+
+        b, a = side(d["bids"], True), side(d["asks"], False)
+        return b / (a + b) if a + b > 0 else 0.5
+
+    # ---------------------------------------------------------------- Binance public market data (no key)
+    BINANCE_HOSTS = ["https://api.binance.com", "https://data-api.binance.vision", "https://api1.binance.com",
+                     "https://api2.binance.com"]
+
+    def _binance_get(self, path, params=None):
+        errors = []
+        for k in range(len(self.BINANCE_HOSTS)):
+            host = self.BINANCE_HOSTS[(self._bhost + k) % len(self.BINANCE_HOSTS)]
+            try:
+                out = self.get_json(host + path, params, retries=0)
+                self._bhost = (self._bhost + k) % len(self.BINANCE_HOSTS)
+                return out
+            except ApiError as e:
+                if "HTTP 400" in str(e):      # the host answered: this coin simply is not listed there
+                    raise SymbolNotFound(f"{params.get('symbol') if params else path} is not listed on Binance")
+                errors.append(str(e)[:120])
+        raise ApiError("Binance unreachable: " + " | ".join(errors))
+
+    def _binance_tickers(self):
+        data = self._binance_get("/api/v3/ticker/24hr")
+        if not isinstance(data, list):
+            raise ApiError("binance ticker: unexpected format")
+        out, bad = [], 0
+        for t in data:
+            try:
+                s = str(t["symbol"])
+                if not s.endswith("USDT"):
+                    continue
+                price = float(t["lastPrice"])
+                if price <= 0:
+                    raise ValueError("bad price")
+                out.append({"symbol": s, "price": price, "bid": float(t.get("bidPrice") or 0), "ask": float(t.get("askPrice") or 0),
+                            "volume_quote": float(t.get("quoteVolume") or 0), "change_24h": float(t.get("priceChangePercent") or 0)})
+            except (KeyError, ValueError, TypeError):
+                bad += 1
+        self.rejected += bad
+        return out, bad
+
+    def _binance_symbol(self, symbol):
+        """CoinDCX INR coins are measured on the matching Binance USDT market (same coin, same movements)."""
+        return symbol[:-3] + "USDT" if symbol.endswith("INR") else symbol
+
+    def _binance_candles(self, symbol, interval="5m", limit=500):
+        data = self._binance_get("/api/v3/klines", {"symbol": self._binance_symbol(symbol), "interval": interval,
+                                                    "limit": min(limit, 1000)})
+        if not isinstance(data, list):
+            raise ApiError("binance klines: unexpected format")
+        scale = 1.0
+        if symbol.endswith("INR"):
+            if not self.inr_rate:
+                raise ApiError("USDT/INR rate unknown yet (the ticker has to run first)")
+            scale = self.inr_rate
+        rows, seen = [], set()
+        for k in data:
+            try:
+                ts = int(k[0]) // 1000
+                o, h, l, c, v = (float(x) for x in k[1:6])
+                if min(o, h, l, c) <= 0 or v < 0 or h < max(o, c, l) * 0.9999 or l > min(o, c, h) * 1.0001:
+                    raise ValueError("inconsistent candle")
+                if ts in seen:
+                    continue
+                seen.add(ts)
+                rows.append((ts, o * scale, h * scale, l * scale, c * scale, v))
+            except (IndexError, ValueError, TypeError):
+                self.rejected += 1
+        rows.sort()
+        return rows
+
+    def _binance_orderbook(self, symbol, depth=10):
+        d = self._binance_get("/api/v3/depth", {"symbol": self._binance_symbol(symbol), "limit": 20})
+        b = sum(float(q) for _, q in d["bids"][:depth])
+        a = sum(float(q) for _, q in d["asks"][:depth])
+        return b / (a + b) if a + b > 0 else 0.5
+
+    # ---------------------------------------------------------------- public methods used by the rest of NAXIS
+    def tickers(self):
+        """Live prices for all coins. CoinDCX by default (exact for your account); falls back to Binance if it fails."""
+        order = ["coindcx", "binance"] if self.price_source == "coindcx" else ["binance", "coindcx"]
+        last = None
+        for src in order:
+            try:
+                rows, bad = self._coindcx_tickers() if src == "coindcx" else self._binance_tickers()
+                self.last_price_source = src
+                for r in rows:
+                    if r["symbol"] == "USDTINR":
+                        self.inr_rate = r["price"]
+                return rows, bad
+            except Exception as e:
+                last = e
+        raise ApiError(f"no live price source worked: {last}")
+
+    def prices_for(self, symbols):
+        """Cheap price check for the coins you hold (used by the stop-loss guard every few seconds)."""
+        if self.price_source == "binance" and symbols and all(s.endswith("USDT") for s in symbols):
+            d = self._binance_get("/api/v3/ticker/price", {"symbols": json.dumps(list(symbols), separators=(",", ":"))})
+            return {x["symbol"]: float(x["price"]) for x in d}
+        rows, _ = self.tickers()
+        want = set(symbols)
+        return {r["symbol"]: r["price"] for r in rows if r["symbol"] in want}
+
+    def candles(self, symbol, interval="5m", limit=200):
+        return self._binance_candles(symbol, interval, limit) if self.candle_source == "binance" \
+            else self._coindcx_candles(symbol, interval, limit)
+
+    def candles_any(self, symbol, interval="5m", limit=200):
+        """Candles from the preferred feed, falling back to the other one. Only fresh candles are accepted.
+        Returns (rows, feed_name). Raises ApiError with a plain explanation if no feed has the coin."""
+        feeds = ["binance", "coindcx"] if self.candle_source == "binance" else ["coindcx", "binance"]
+        problems = []
+        for feed in feeds:
+            try:
+                if feed == "binance":
+                    rows = self._binance_candles(symbol, interval, limit)
+                else:
+                    try:
+                        rows = self._coindcx_candles(symbol, interval, limit)
+                    except ApiError:
+                        rows = self._coindcx_candles(symbol, interval, limit, use_limit=False)
+                if not rows:
+                    raise ApiError("no usable candles")
+                age = time.time() - rows[-1][0]
+                if age > 1800:
+                    raise ApiError(f"candles are stale (newest is {int(age // 3600)}h old)")
+                return rows, feed
+            except ApiError as e:
+                problems.append(f"{feed}: {str(e)[:90]}")
+        raise ApiError("; ".join(problems))
+
+    def orderbook_ratio(self, symbol, depth=10):
+        return self._binance_orderbook(symbol, depth) if self.candle_source == "binance" \
+            else self._coindcx_orderbook(symbol, depth)
+
+
+def store_tickers(conn, rows, now=None, snapshot=False):
+    now = now or int(time.time())
+    conn.executemany(
+        "INSERT INTO market_latest(symbol,ts,price,volume_quote,change_24h,bid,ask) VALUES(?,?,?,?,?,?,?) "
+        "ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts, price=excluded.price, volume_quote=excluded.volume_quote, "
+        "change_24h=excluded.change_24h, bid=excluded.bid, ask=excluded.ask",
+        [(r["symbol"], now, r["price"], r["volume_quote"], r["change_24h"], r["bid"], r["ask"]) for r in rows])
+    if snapshot:
+        conn.executemany("INSERT INTO market_snapshots(ts,symbol,price,volume_quote,change_24h) VALUES(?,?,?,?,?)",
+                         [(now, r["symbol"], r["price"], r["volume_quote"], r["change_24h"]) for r in rows])
+    conn.commit()
+
+
+def store_candles(conn, symbol, rows, interval="5m"):
+    conn.executemany("INSERT OR REPLACE INTO candles(symbol,interval,ts,open,high,low,close,volume) VALUES(?,?,?,?,?,?,?,?)",
+                     [(symbol, interval) + tuple(r) for r in rows])
+    conn.commit()
+
+
+def inr_rate(conn):
+    row = conn.execute("SELECT price FROM market_latest WHERE symbol='USDTINR'").fetchone()
+    return row["price"] if row and row["price"] > 1 else config.DEFAULT_INR_RATE
+
+
+def liquid_symbols(conn, top_n=None, now=None):
+    """Most liquid pairs with a tight spread, so you never get trapped in a coin you cannot sell."""
+    now = now or time.time()
+    rate = inr_rate(conn)
+    out = []
+    for r in conn.execute("SELECT symbol, volume_quote, bid, ask FROM market_latest WHERE ts >= ?", (now - 600,)):
+        inr = r["symbol"].endswith("INR")
+        base = r["symbol"][:-3] if inr else r["symbol"][:-4]
+        if base in STABLES:
+            continue
+        vol_usdt = r["volume_quote"] / rate if inr else r["volume_quote"]
+        if vol_usdt < config.MIN_VOLUME_USDT or r["bid"] <= 0 or r["ask"] <= 0:
+            continue
+        if (r["ask"] - r["bid"]) / r["ask"] > config.MAX_SPREAD:
+            continue
+        out.append((vol_usdt, r["symbol"]))
+    out.sort(reverse=True)
+    syms = [s for _, s in out]
+    return syms[:top_n] if top_n else syms
+
+
+def load_arrays(conn, symbol, limit=500, interval="5m"):
+    rows = conn.execute("SELECT ts,open,high,low,close,volume FROM candles WHERE symbol=? AND interval=? "
+                        "ORDER BY ts DESC LIMIT ?", (symbol, interval, limit)).fetchall()
+    rows.reverse()
+    return {"ts": [r[0] for r in rows], "o": [r[1] for r in rows], "h": [r[2] for r in rows],
+            "l": [r[3] for r in rows], "c": [r[4] for r in rows], "v": [r[5] for r in rows]}
+
+
+def client_from_settings(conn, fetch=None, min_interval=0.2):
+    from . import db
+    return Client(fetch=fetch, min_interval=min_interval,
+                  price_source=os.environ.get("NAXIS_PRICE_SOURCE") or db.get_setting(conn, "price_source", "coindcx"),
+                  candle_source=os.environ.get("NAXIS_CANDLE_SOURCE") or db.get_setting(conn, "candle_source", "binance"))

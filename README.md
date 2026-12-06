@@ -1,0 +1,163 @@
+# NAXIS: setup guide (PC, Linux Mint)
+
+Needs only Python 3 (already on Mint). No pip packages, no virtual environment, no Ollama required.
+Everything stays on your PC. Read-only: NAXIS never places orders and never asks for exchange keys.
+
+## 1. Unzip
+Download `NAXIS.zip` to Downloads. Open the Terminal (Ctrl + Alt + T) and run:
+```
+cd ~
+unzip ~/Downloads/NAXIS.zip -d ~/
+cd ~/NAXIS
+ls
+```
+You should see: README.md, app, static, tests, run.sh and more. If `unzip` is missing: `sudo apt install -y unzip`.
+All later commands are run inside `~/NAXIS`. If you open a new terminal, type `cd ~/NAXIS` first.
+
+## 2. Run the tests (about 10 seconds)
+```
+python3 -m unittest discover -s tests
+```
+Success ends with `Ran 67 tests` and `OK`.
+
+## 3. Stage 0: can this PC run the Brain?
+```
+python3 -m app.cli hardware
+```
+It prints your CPU features, RAM and a verdict. Nothing is installed. The Brain is optional.
+
+## 4. Test the live connections, then download real history
+NAXIS takes **live prices from CoinDCX** (so your INR prices are exact) and **live candles and order book from Binance**
+(free, no key, very reliable; the same coin moves the same way on every exchange). If one fails it falls back automatically.
+First run the connection doctor:
+```
+python3 -m app.cli diagnose
+```
+You should see several `[PASS]` lines and a RECOMMENDED line. If lines say `[FAIL]`, copy the whole output and send it to Claude.
+Then create the database and download history:
+```
+python3 -m app.cli init
+python3 -m app.cli backfill 30
+```
+Expected: "Loading coin list from CoinDCX", then lines like `1/30 BTCUSDT: 1000 candles`, then `Done`.
+If it shows FAILED for many coins or errors immediately, copy the whole output and send it to Claude.
+(The connections were written from the exchanges' public documentation and could not be tested live from where I built them,
+which is why `diagnose` exists. Nothing else needs to be installed.)
+To change a source later: `python3 -m app.cli source` shows them, `python3 -m app.cli source candles coindcx` changes one.
+
+## 5. Train and compare models (takes several minutes on an old PC)
+```
+python3 -m app.cli train
+```
+You see, for each model: how many rows it trained on, how many NEWER unseen rows it was tested on,
+its score against the baseline (lower log-loss is better), and what following its UP signals would have earned after fees, GST and TDS.
+- "BETTER than baseline" is needed before it is worth using.
+- "alert level: none" means no profitable level was found, so NAXIS will not raise UP signals. That is an honest answer, not a bug.
+
+The news model is skipped until you have collected weeks of news (it says so).
+
+## 6. Approve a model (your decision)
+```
+python3 -m app.cli models
+python3 -m app.cli approve 1
+```
+Replace 1 with the model number you choose. To undo later: `python3 -m app.cli rollback`.
+(You can also do this with the buttons on the Learning page. It asks you to type APPROVE.)
+
+## 7. Start NAXIS
+```
+./run.sh
+```
+If it says permission denied: `chmod +x run.sh` and try again. Then open Firefox at http://127.0.0.1:8000
+Stop with Ctrl+C in the terminal. NAXIS never starts by itself.
+
+While running it: checks all coins every 15 s (every 5 s if you hold a position), analyses the ~30 most liquid coins
+every minute, downloads news every 10 minutes, judges old predictions, and makes a daily backup.
+
+## 8. Using the dashboard
+- **Home:** overview, chat assistant, news, alerts. Try typing: help, top, positions, accuracy, news, explain SOLUSDT
+- **Market:** all USDT and INR coins. Click a heading to sort, click a row for the live chart.
+- **Coin page:** candle chart (5-minute), averages, RSI, order book balance, prediction with reasons, news, and "Start watching".
+- **Positions:** enter what you bought. NAXIS warns when it weakens, nears the stop, hits the stop, or slips from a profit peak,
+  with the exact net result after fees, GST and TDS. Bad news (hack, ban, delisting, legal) on a held coin also raises an alert.
+- **Predictions:** every prediction and what really happened, accuracy and calibration, model vs baseline.
+- **Learning:** train, approve, reject, roll back.
+- **Settings:** health, data problems, watchlist, Brain, backups.
+Alerts show as pop-ups with a beep. Press "Enable desktop notifications" on the Alerts page for system pop-ups.
+"Live" means a few seconds behind. Keep only one big chart open on this PC.
+
+## 9. The Brain (optional local language model)
+Only after step 3 says it is GOOD or OK. Run each line and wait for it to finish:
+```
+curl -fsSL https://ollama.com/install.sh | sh
+ollama pull qwen2.5:0.5b
+python3 -m app.cli benchmark qwen2.5:0.5b
+```
+The benchmark prints `tokens_per_sec`. Below about 2, answers are painfully slow: you can remove it with `sudo systemctl disable --now ollama`.
+The Brain talks, helps with coding, explains predictions, and can give a second opinion ("Ask Brain" on a coin page).
+Its opinions are scored like the model, and never create alerts. If it is off, everything else still works.
+
+## 10. Backups and restore
+```
+python3 -m app.cli backup
+ls backups
+```
+To restore (stop NAXIS first with Ctrl+C):
+```
+python3 -m app.cli restore backups/FILE_NAME.db
+```
+A safety copy of the current database is made automatically. Model files are in `models/`: copy that folder too.
+
+## 11. Optional: Git history (nothing private is uploaded)
+```
+git init
+git add .
+git commit -m "NAXIS first version"
+```
+`.gitignore` already excludes your database, models, backups and logs. Do not push to GitHub unless you want to; if you do, use a private repository.
+
+## 12. Honest limits
+- No model predicts crypto reliably. NAXIS only claims what it measures on unseen data, and it shows the baseline beside it.
+- To beat costs you need roughly 70% of +4%/-2% trades to win. Most simple models cannot. If none is profitable, NAXIS gives no UP signals.
+- Prediction accuracy builds up over days: a prediction needs up to 60 minutes to be judged.
+- Free news feeds can change address or fail. Failures are logged on Settings and never stop NAXIS.
+
+## 13. Problems
+- Page shows "waiting for data": wait 20 seconds; check the terminal for errors; check your internet.
+- "STALE": CoinDCX data stopped arriving. Check Settings > Background jobs and Recent problems.
+- Port busy: `NAXIS_PORT=8001 ./run.sh` then open port 8001.
+- Logs: `tail -50 logs/naxis.log`
+
+## 14. Phone app (Android)
+The phone app is the same NAXIS packaged into an Android app (Python runs inside it). It has the same dashboard with a phone layout,
+the stop-loss guard, news, predictions, and real phone notifications for alerts. There is no Brain (chat model) on the phone.
+
+Build it with GitHub (no Android tools needed on your PC):
+1. Push this folder to GitHub (section 15).
+2. On GitHub open the repo > **Actions** > **Build NAXIS Android APK** > **Run workflow**. Wait about 10 minutes.
+3. Open the finished run > **Artifacts** > download **naxis-apk** (a zip) > unzip it > `app-debug.apk`.
+4. Send the APK to your phone (USB, Telegram saved messages, Drive). Tap it and allow "install unknown apps" when asked.
+5. Open NAXIS. Allow notifications. The first start takes up to a minute.
+6. For alerts to keep arriving: Phone Settings > Apps > NAXIS > Battery > **Unrestricted**.
+
+On the phone NAXIS collects its own history (the first hour is empty) and its own database: it does not share data with your PC.
+Use the Learning page's Train button once it has a few hours of data. Training on a phone takes several minutes.
+If the GitHub build fails, open the failed run, copy the red error lines and send them to Claude.
+
+## 15. Put it on GitHub
+Nothing private is uploaded: `.gitignore` excludes your database, models, backups, logs and keys.
+1. On github.com click **New repository**, name it `naxis`, choose **Private** (or Public if you want to share it), do NOT add a README, then **Create**.
+2. Create a login token (GitHub no longer accepts your account password in the terminal): GitHub > your photo > Settings >
+   Developer settings > Personal access tokens > Tokens (classic) > Generate new token > tick **repo** and **workflow** > copy it. Never share it.
+3. In the terminal:
+```
+cd ~/NAXIS
+git push -u origin main
+```
+Username: `Tech-Shadow456`. Password: paste the token (nothing shows while you paste; press Enter).
+4. Share with a friend: repo Settings > Collaborators > add their GitHub name. They run `git clone https://github.com/Tech-Shadow456/naxis.git`
+   and follow this README from section 2. Each person builds their own history. Add a LICENSE file if you want to say how others may use it.
+
+## Disclaimer
+NAXIS is an educational tool. It is not financial advice and it does not guarantee any profit. Crypto trading is risky and you can lose money.
+Predictions are probabilities that can be wrong. NAXIS never places real orders. You are responsible for every trade and for your own taxes.

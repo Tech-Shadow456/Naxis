@@ -1,0 +1,14 @@
+data/*.db
+data/*.db-*
+models/*.json
+backups/
+logs/
+__pycache__/
+*.pyc
+.env
+android/app/src/main/python/app/
+android/app/src/main/assets/
+android/app/build/
+android/build/
+android/.gradle/
+*.apk

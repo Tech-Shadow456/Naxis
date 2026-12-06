@@ -1,0 +1,355 @@
+"""The dashboard server. Plain Python, listens on this PC only (127.0.0.1)."""
+import json
+import mimetypes
+import os
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import assistant, backup, brain, config, db, evaluator, learning, market, news, paper, scanner
+from .indicators import rsi as rsi_fn, sma
+
+
+def rsi_series(c):
+    return [None if i < 14 else rsi_fn(c[:i + 1]) for i in range(len(c))]
+
+
+def sma_series(c, n):
+    return [None if i < n - 1 else sum(c[i - n + 1:i + 1]) / n for i in range(len(c))]
+
+
+def rss_mb():
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS"):
+                    return round(int(line.split()[1]) / 1024, 1)
+    except Exception:
+        pass
+    return None
+
+
+# ---------------------------------------------------------------- GET handlers
+def api_health(conn, qs, app):
+    last = conn.execute("SELECT MAX(ts) FROM market_latest").fetchone()[0]
+    mid, _, meta = learning.load_active_model(conn)
+    return {"counts": db.table_counts(conn), "jobs": app.monitor.status if app.monitor else {},
+            "monitor_running": bool(app.monitor), "data_age_sec": (int(time.time()) - last) if last else None,
+            "rejected_rows": app.monitor.client.rejected if app.monitor else 0,
+            "issues": [dict(r) for r in conn.execute("SELECT ts,source,detail FROM data_issues ORDER BY id DESC LIMIT 10")],
+            "db_mb": round(os.path.getsize(app.db_path) / 1e6, 2) if os.path.exists(app.db_path) else 0,
+            "memory_mb": rss_mb(), "brain": brain.status(), "active_model": mid, "alert_p_up": meta.get("alert_p_up"),
+            "train": app.train, "time": int(time.time())}
+
+
+def api_market(conn, qs, app):
+    q = (qs.get("q", [""])[0] or "").upper()
+    rows = conn.execute(
+        "SELECT m.symbol,m.price,m.change_24h,m.volume_quote,m.bid,m.ask,s.score,s.trend,s.rsi,s.ret_1h,s.p_up,s.p_down,"
+        "s.ob_ratio FROM market_latest m LEFT JOIN scores s ON s.symbol=m.symbol ORDER BY m.volume_quote DESC").fetchall()
+    out = [dict(r) for r in rows if q in r["symbol"]]
+    return {"rows": out[:600], "total": len(out)}
+
+
+def ensure_candles(conn, app, sym):
+    """Opening any coin loads its candles on demand (at most once a minute per coin)."""
+    mon = app.monitor
+    if not mon or not mon.client or not sym:
+        return None
+    n, newest = conn.execute("SELECT COUNT(*), MAX(ts) FROM candles WHERE symbol=? AND interval='5m'", (sym,)).fetchone()
+    if n >= 100 and time.time() - (newest or 0) < 600:
+        return None
+    if time.time() - app.fetch_try.get(sym, 0) < 60:
+        return app.fetch_note.get(sym)
+    app.fetch_try[sym] = time.time()
+    try:
+        rows, feed = mon.client.candles_any(sym, "5m", 200)
+        market.store_candles(conn, sym, rows)
+        try:
+            ob = mon.client.orderbook_ratio(sym)
+        except Exception:
+            ob = None
+        mid, model, meta = learning.load_active_model(conn)
+        scanner.analyze_symbol(conn, sym, ob, model, mid,
+                               extra=[news.news_score(conn, sym)] if meta.get("use_news") else None)
+        app.fetch_note[sym] = None
+    except Exception as e:
+        app.fetch_note[sym] = f"No live candle feed has {sym} right now ({e})"
+    return app.fetch_note.get(sym)
+
+
+def api_coin(conn, qs, app):
+    sym = (qs.get("symbol", [""])[0]).upper()
+    note = ensure_candles(conn, app, sym)
+    cs = conn.execute("SELECT ts,open,high,low,close,volume FROM candles WHERE symbol=? AND interval='5m' "
+                      "ORDER BY ts DESC LIMIT 150", (sym,)).fetchall()[::-1]
+    closes = [r[4] for r in cs]
+    m = conn.execute("SELECT * FROM market_latest WHERE symbol=?", (sym,)).fetchone()
+    sc = conn.execute("SELECT * FROM scores WHERE symbol=?", (sym,)).fetchone()
+    preds = [dict(r) for r in conn.execute("SELECT * FROM predictions WHERE symbol=? ORDER BY id DESC LIMIT 6", (sym,))]
+    for p in preds:
+        o = conn.execute("SELECT outcome FROM prediction_outcomes WHERE prediction_id=?", (p["id"],)).fetchone()
+        p["outcome"] = o[0] if o else None
+    pos = [dict(r) for r in conn.execute("SELECT * FROM paper_positions WHERE symbol=? AND status='open'", (sym,))]
+    return {"symbol": sym, "candle_note": note, "market": dict(m) if m else None, "score": dict(sc) if sc else None,
+            "candles": [list(r) for r in cs], "sma9": sma_series(closes, 9), "sma21": sma_series(closes, 21),
+            "rsi": rsi_series(closes), "predictions": preds, "news": news.news_for_symbol(conn, sym, 8),
+            "positions": pos, "watching": bool(conn.execute("SELECT 1 FROM watchlist WHERE symbol=?", (sym,)).fetchone())}
+
+
+def api_positions(conn, qs, app):
+    return {"rows": paper.positions_view(conn)}
+
+
+def api_predictions(conn, qs, app):
+    rows = [dict(r) for r in conn.execute(
+        "SELECT p.id,p.ts,p.symbol,p.source,p.entry_price,p.p_up,p.p_down,p.p_expired,p.label,p.reasons,o.outcome "
+        "FROM predictions p LEFT JOIN prediction_outcomes o ON o.prediction_id=p.id ORDER BY p.id DESC LIMIT 150")]
+    return {"rows": rows}
+
+
+def api_accuracy(conn, qs, app):
+    return {"model": evaluator.accuracy_report(conn, "model"), "baseline": evaluator.accuracy_report(conn, "baseline"),
+            "brain": evaluator.accuracy_report(conn, "brain"),
+            "breakeven": {"win": config.WIN_NET, "loss": config.LOSS_NET, "expired": config.EXPIRED_NET}}
+
+
+def api_news(conn, qs, app):
+    return {"rows": news.latest_news(conn, 60)}
+
+
+def api_alerts(conn, qs, app):
+    where = "WHERE acked=0" if qs.get("unacked", ["0"])[0] == "1" else ""
+    return {"rows": [dict(r) for r in conn.execute(f"SELECT * FROM alerts {where} ORDER BY id DESC LIMIT 60")]}
+
+
+def api_learning(conn, qs, app):
+    return {"models": learning.list_models(conn), "experiments": learning.list_experiments(conn),
+            "active": db.get_setting(conn, "active_model_id"), "train": app.train}
+
+
+def api_settings(conn, qs, app):
+    return {"brain_model": brain.model_name(conn), "watchlist": [r[0] for r in conn.execute("SELECT symbol FROM watchlist")],
+            "backups": sorted(os.listdir(config.BACKUP_DIR))[-10:] if os.path.isdir(config.BACKUP_DIR) else [],
+            "brain": brain.status()}
+
+
+def api_chat(conn, qs, app):
+    rows = conn.execute("SELECT role,content,ts FROM chat_messages ORDER BY id DESC LIMIT 30").fetchall()[::-1]
+    return {"rows": [dict(r) for r in rows]}
+
+
+def api_home(conn, qs, app):
+    liquid = conn.execute("SELECT symbol,price,change_24h FROM market_latest WHERE volume_quote>1000000 "
+                          "ORDER BY change_24h DESC").fetchall()
+    pv = [p for p in paper.positions_view(conn) if p["status"] == "open"]
+    return {"gainers": [dict(r) for r in liquid[:5]], "losers": [dict(r) for r in liquid[::-1][:5]],
+            "positions": pv, "pnl_total": sum(p["pnl"] for p in pv),
+            "alerts": api_alerts(conn, {"unacked": ["1"]}, app)["rows"][:5], "news": news.latest_news(conn, 6),
+            "accuracy": api_accuracy(conn, qs, app)["model"], "coins": conn.execute("SELECT COUNT(*) FROM market_latest").fetchone()[0]}
+
+
+GET = {"/api/health": api_health, "/api/market": api_market, "/api/coin": api_coin, "/api/positions": api_positions,
+       "/api/predictions": api_predictions, "/api/accuracy": api_accuracy, "/api/news": api_news,
+       "/api/alerts": api_alerts, "/api/learning": api_learning, "/api/settings": api_settings,
+       "/api/chat": api_chat, "/api/home": api_home}
+
+
+# ---------------------------------------------------------------- POST handlers
+def _price_of(conn, symbol):
+    r = conn.execute("SELECT price FROM market_latest WHERE symbol=?", (symbol,)).fetchone()
+    return r[0] if r else None
+
+
+def post_chat(conn, body, app):
+    return {"reply": assistant.reply(conn, str(body.get("text", "")))}
+
+
+def post_pos_add(conn, body, app):
+    pid = paper.open_position(conn, str(body["symbol"]), float(body["price"]), float(body["qty"]),
+                              float(body["stop"]) if body.get("stop") else None,
+                              float(body["target"]) if body.get("target") else None, str(body.get("note", ""))[:200])
+    return {"id": pid}
+
+
+def post_pos_close(conn, body, app):
+    pid = int(body["id"])
+    p = conn.execute("SELECT symbol FROM paper_positions WHERE id=?", (pid,)).fetchone()
+    price = float(body["price"]) if body.get("price") else (_price_of(conn, p["symbol"]) if p else None)
+    if not price:
+        raise ValueError("No price available; type the sell price")
+    pnl, pct = paper.close_position(conn, pid, price)
+    return {"pnl": pnl, "pct": pct}
+
+
+def post_watch(conn, body, app):
+    sym = str(body["symbol"]).upper()
+    if body.get("on", True):
+        conn.execute("INSERT OR IGNORE INTO watchlist(symbol) VALUES(?)", (sym,))
+    else:
+        conn.execute("DELETE FROM watchlist WHERE symbol=?", (sym,))
+    conn.commit()
+    return {"ok": True}
+
+
+def post_ack(conn, body, app):
+    if body.get("id") == "all":
+        conn.execute("UPDATE alerts SET acked=1")
+    else:
+        conn.execute("UPDATE alerts SET acked=1 WHERE id=?", (int(body["id"]),))
+    conn.commit()
+    return {"ok": True}
+
+
+def post_train(conn, body, app):
+    if app.train.get("running"):
+        return {"started": False, "reason": "Training is already running."}
+
+    def job():
+        c = db.connect(app.db_path)
+        try:
+            res = learning.run_experiments(c, epochs=int(body.get("epochs", 30)))
+            app.train = {"running": False, "finished": int(time.time()), "summary": [
+                {"name": r["name"], "verdict": r["verdict"]} for r in res]}
+        except Exception as e:
+            app.train = {"running": False, "finished": int(time.time()), "error": str(e)}
+        finally:
+            c.close()
+
+    app.train = {"running": True, "started": int(time.time())}
+    threading.Thread(target=job, daemon=True).start()
+    return {"started": True}
+
+
+def post_approve(conn, body, app):
+    if body.get("confirm") != "APPROVE":
+        raise ValueError('Type APPROVE to confirm.')
+    learning.approve(conn, int(body["id"]))
+    return {"ok": True}
+
+
+def post_reject(conn, body, app):
+    learning.reject(conn, int(body["id"]))
+    return {"ok": True}
+
+
+def post_rollback(conn, body, app):
+    if body.get("confirm") != "ROLLBACK":
+        raise ValueError('Type ROLLBACK to confirm.')
+    learning.rollback(conn)
+    return {"ok": True}
+
+
+def post_backup(conn, body, app):
+    return {"file": os.path.basename(backup.backup(app.db_path))}
+
+
+def post_settings(conn, body, app):
+    if body.get("brain_model"):
+        db.set_setting(conn, "brain_model", str(body["brain_model"])[:60])
+    return {"ok": True}
+
+
+def post_brain_opinion(conn, body, app):
+    from . import scanner
+    sym = str(body["symbol"]).upper()
+    r = conn.execute("SELECT * FROM scores WHERE symbol=?", (sym,)).fetchone()
+    cand = conn.execute("SELECT ts,close FROM candles WHERE symbol=? AND interval='5m' ORDER BY ts DESC LIMIT 1 OFFSET 1",
+                        (sym,)).fetchone()
+    if not r or not cand:
+        raise ValueError("No scan data for that coin yet.")
+    if not brain.status()["running"]:
+        raise ValueError("The Brain is not running (see Settings).")
+    prompt = (f"Coin {sym}. RSI {r['rsi']:.0f}, last hour {r['ret_1h']:+.2f}%, volume {r['vol_ratio']:.1f}x average, "
+              f"trend {r['trend']}. In the next 60 minutes will it rise 4% first (UP), fall 2% first (DOWN) or neither (EXPIRED)? "
+              f"Answer with exactly one of UP, DOWN, EXPIRED, then one short reason.")
+    text = brain.chat([{"role": "system", "content": assistant.SYSTEM}, {"role": "user", "content": prompt}],
+                      model=brain.model_name(conn))
+    first = next((w for w in text.upper().replace(",", " ").replace(".", " ").split() if w in ("UP", "DOWN", "EXPIRED")), "EXPIRED")
+    probs = {"UP": [0.6, 0.2, 0.2], "DOWN": [0.2, 0.6, 0.2], "EXPIRED": [0.2, 0.2, 0.6]}[first]
+    res = {"symbol": sym, "candle_ts": cand["ts"], "price": cand["close"]}
+    scanner.record_prediction(conn, res, "brain", None, probs, ["Brain opinion: " + text[:200]])
+    return {"opinion": first, "text": text}
+
+
+POST = {"/api/chat": post_chat, "/api/positions/add": post_pos_add, "/api/positions/close": post_pos_close,
+        "/api/watch": post_watch, "/api/alerts/ack": post_ack, "/api/learning/train": post_train,
+        "/api/learning/approve": post_approve, "/api/learning/reject": post_reject,
+        "/api/learning/rollback": post_rollback, "/api/backup": post_backup, "/api/settings": post_settings,
+        "/api/brain/opinion": post_brain_opinion}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "NAXIS"
+
+    def log_message(self, *a):
+        pass
+
+    def _json(self, code, obj):
+        data = json.dumps(obj, default=str).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _host_ok(self):
+        return self.headers.get("Host", "").split(":")[0] in ("127.0.0.1", "localhost")
+
+    def do_GET(self):
+        if not self._host_ok():
+            return self._json(403, {"error": "forbidden"})
+        u = urllib.parse.urlparse(self.path)
+        if u.path in GET:
+            conn = db.connect(self.server.db_path)
+            try:
+                return self._json(200, GET[u.path](conn, urllib.parse.parse_qs(u.query), self.server))
+            except Exception as e:
+                return self._json(500, {"error": str(e)})
+            finally:
+                conn.close()
+        rel = "index.html" if u.path in ("/", "") else u.path.lstrip("/")
+        full = os.path.normpath(os.path.join(config.STATIC_DIR, rel))
+        if not full.startswith(config.STATIC_DIR + os.sep) or not os.path.isfile(full):
+            return self._json(404, {"error": "not found"})
+        with open(full, "rb") as fh:
+            data = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Type", mimetypes.guess_type(full)[0] or "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        if not self._host_ok() or self.headers.get("X-NAXIS") != "1":
+            return self._json(403, {"error": "forbidden"})
+        u = urllib.parse.urlparse(self.path)
+        if u.path not in POST:
+            return self._json(404, {"error": "not found"})
+        try:
+            n = min(int(self.headers.get("Content-Length", 0)), 100_000)
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except Exception:
+            return self._json(400, {"error": "bad request"})
+        conn = db.connect(self.server.db_path)
+        try:
+            return self._json(200, POST[u.path](conn, body, self.server))
+        except (ValueError, KeyError) as e:
+            return self._json(400, {"error": str(e)})
+        except Exception as e:
+            return self._json(500, {"error": str(e)})
+        finally:
+            conn.close()
+
+
+def make_server(db_path=None, monitor=None, host=None, port=None):
+    srv = ThreadingHTTPServer((host or config.HOST, config.PORT if port is None else port), Handler)
+    srv.db_path = db_path or config.DB_PATH
+    srv.monitor = monitor
+    srv.train = {}
+    srv.fetch_try = {}
+    srv.fetch_note = {}
+    return srv
