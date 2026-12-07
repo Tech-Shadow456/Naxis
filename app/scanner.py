@@ -59,7 +59,8 @@ def analyze_symbol(conn, symbol, ob_ratio=None, model=None, model_id=None, now=N
     f = features_at(a["c"], a["h"], a["l"], a["v"], i)
     if f is None:
         return None
-    probs = predict(model, f + list(extra or [])) if model else None
+    has_volume = any(a["v"][-21:])      # charts built from live prices have no volume: no probabilities for them
+    probs = predict(model, f + list(extra or [])) if (model and has_volume) else None
     res = {"symbol": symbol, "candle_ts": a["ts"][i], "price": a["c"][i], "features": f, "trend": trend_label(f),
            "score": score_of(f, ob_ratio), "ob_ratio": ob_ratio, "probs": probs, "model_id": model_id}
     conn.execute(

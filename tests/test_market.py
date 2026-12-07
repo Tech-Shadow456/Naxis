@@ -160,5 +160,73 @@ class TestBinance(Base):
         self.assertIn("stale", str(cm.exception))
 
 
+class TestSmallCoinFeeds(Base):
+    def client(self, fetch=None):
+        return market.Client(fetch=fetch or fake_fetch_factory(), min_interval=0)
+
+    def test_kucoin_only_coin(self):
+        c = self.client()
+        c.tickers()
+        rows, feed = c.candles_any("KCONLYUSDT", limit=300)
+        self.assertEqual(feed, "kucoin")
+        self.assertEqual(rows, sorted(rows))
+        self.assertGreater(len(rows), 200)
+        self.assertGreater(sum(r[5] for r in rows), 0)                 # real volume, so predictions are possible
+        self.assertAlmostEqual(rows[-1][4], 2.0, places=6)
+        for r in rows[:50]:                                             # KuCoin order is open,close,high,low: parsed correctly
+            self.assertGreaterEqual(r[2], max(r[1], r[4]) * 0.9999)
+            self.assertLessEqual(r[3], min(r[1], r[4]) * 1.0001)
+        self.assertAlmostEqual(c.orderbook_for("KCONLYUSDT", "kucoin"), 40 / 50)
+
+    def test_mexc_only_coin_and_symbol_memory(self):
+        c = self.client()
+        c.tickers()
+        rows, feed = c.candles_any("MEXONLYUSDT", limit=200)
+        self.assertEqual(feed, "mexc")
+        self.assertEqual(c.symbol_feed["MEXONLYUSDT"], "mexc")
+        self.assertAlmostEqual(c.orderbook_for("MEXONLYUSDT"), 10 / 40)
+
+    def test_inr_version_of_small_coin_is_scaled(self):
+        c = self.client()
+        c.tickers()
+        c.last_prices["KCONLYINR"] = 170.0
+        rows, feed = c.candles_any("KCONLYINR", limit=100)
+        self.assertEqual(feed, "kucoin")
+        self.assertAlmostEqual(rows[-1][4], 2.0 * 85, places=4)
+
+    def test_different_coin_with_same_name_is_rejected(self):
+        base = fake_fetch_factory()
+
+        def fetch(url, timeout=10):
+            if "/market_data/candles" in url:
+                raise IOError("HTTP 422")            # CoinDCX has no candles, so only the other feeds are left
+            return base(url, timeout)
+        c = self.client(fetch)
+        c.tickers()
+        c.last_prices["KCONLYUSDT"] = 20.0          # CoinDCX says 20 but KuCoin's coin trades at 2: not the same coin
+        with self.assertRaises(market.ApiError) as cm:
+            c.candles_any("KCONLYUSDT")
+        self.assertIn("different coin", str(cm.exception))
+
+    def test_small_universe_selection(self):
+        c = self.client()
+        rows, _ = c.tickers()
+        market.store_tickers(self.conn, rows)
+        small = market.small_symbols(self.conn)
+        self.assertIn("KCONLYUSDT", small)
+        self.assertIn("MEXONLYUSDT", small)
+        self.assertNotIn("WIDEUSDT", small)            # spread far above 2.5%
+        self.assertNotIn("JUNKUSDT", small)
+        liquid = market.liquid_symbols(self.conn)
+        self.assertNotIn("KCONLYUSDT", liquid)
+
+    def test_exclude_and_one_pair_per_coin(self):
+        self.conn.executemany("INSERT INTO market_latest(symbol,ts,price,volume_quote,bid,ask) VALUES(?,?,?,?,?,?)",
+                              [("ABCUSDT", int(time.time()), 1, 100000, .99, 1.01), ("ABCINR", int(time.time()), 85, 100000 * 85 * 2, 84, 86)])
+        self.conn.commit()
+        self.assertEqual(market.small_symbols(self.conn), ["ABCINR"])       # higher volume pair only
+        self.assertEqual(market.small_symbols(self.conn, exclude={"ABCINR"}), ["ABCUSDT"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -52,30 +52,40 @@ def api_market(conn, qs, app):
     return {"rows": out[:600], "total": len(out)}
 
 
+LIVE_NOTE = ("No exchange offers candles for this coin, so NAXIS builds the chart from live prices. "
+             "It starts now and fills in while NAXIS is running. There is no volume and no prediction for it.")
+
+
 def ensure_candles(conn, app, sym):
     """Opening any coin loads its candles on demand (at most once a minute per coin)."""
     mon = app.monitor
     if not mon or not mon.client or not sym:
         return None
     n, newest = conn.execute("SELECT COUNT(*), MAX(ts) FROM candles WHERE symbol=? AND interval='5m'", (sym,)).fetchone()
-    if n >= 100 and time.time() - (newest or 0) < 600:
+    live = sym in market.live_set(conn)
+    if n >= 100 and time.time() - (newest or 0) < 600 and not live:
         return None
-    if time.time() - app.fetch_try.get(sym, 0) < 60:
+    if time.time() - app.fetch_try.get(sym, 0) < (600 if live else 60):
         return app.fetch_note.get(sym)
     app.fetch_try[sym] = time.time()
     try:
         rows, feed = mon.client.candles_any(sym, "5m", 200)
         market.store_candles(conn, sym, rows)
+        market.remove_live(conn, sym)
         try:
-            ob = mon.client.orderbook_ratio(sym)
+            ob = mon.client.orderbook_for(sym, feed)
         except Exception:
             ob = None
         mid, model, meta = learning.load_active_model(conn)
         scanner.analyze_symbol(conn, sym, ob, model, mid,
                                extra=[news.news_score(conn, sym)] if meta.get("use_news") else None)
         app.fetch_note[sym] = None
-    except Exception as e:
-        app.fetch_note[sym] = f"No live candle feed has {sym} right now ({e})"
+    except Exception:
+        market.add_live(conn, sym)
+        row = conn.execute("SELECT price FROM market_latest WHERE symbol=?", (sym,)).fetchone()
+        if row:
+            market.update_live_candles(conn, [{"symbol": sym, "price": row["price"]}], {sym}, state=mon.live_state)
+        app.fetch_note[sym] = LIVE_NOTE if row else f"{sym} is not in the live price list right now."
     return app.fetch_note.get(sym)
 
 
@@ -92,7 +102,7 @@ def api_coin(conn, qs, app):
         o = conn.execute("SELECT outcome FROM prediction_outcomes WHERE prediction_id=?", (p["id"],)).fetchone()
         p["outcome"] = o[0] if o else None
     pos = [dict(r) for r in conn.execute("SELECT * FROM paper_positions WHERE symbol=? AND status='open'", (sym,))]
-    return {"symbol": sym, "candle_note": note, "market": dict(m) if m else None, "score": dict(sc) if sc else None,
+    return {"symbol": sym, "candle_note": note, "live_chart": sym in market.live_set(conn), "market": dict(m) if m else None, "score": dict(sc) if sc else None,
             "candles": [list(r) for r in cs], "sma9": sma_series(closes, 9), "sma21": sma_series(closes, 21),
             "rsi": rsi_series(closes), "predictions": preds, "news": news.news_for_symbol(conn, sym, 8),
             "positions": pos, "watching": bool(conn.execute("SELECT 1 FROM watchlist WHERE symbol=?", (sym,)).fetchone())}

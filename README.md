@@ -18,7 +18,7 @@ All later commands are run inside `~/NAXIS`. If you open a new terminal, type `c
 ```
 python3 -m unittest discover -s tests
 ```
-Success ends with `Ran 67 tests` and `OK`.
+Success ends with `Ran 78 tests` and `OK`.
 
 ## 3. Stage 0: can this PC run the Brain?
 ```
@@ -161,3 +161,16 @@ Username: `Tech-Shadow456`. Password: paste the token (nothing shows while you p
 ## Disclaimer
 NAXIS is an educational tool. It is not financial advice and it does not guarantee any profit. Crypto trading is risky and you can lose money.
 Predictions are probabilities that can be wrong. NAXIS never places real orders. You are responsible for every trade and for your own taxes.
+
+## 16. Coins with no exchange candles (live-price charts)
+Many small coins (for example UAI, AKE) exist only on CoinDCX and no exchange offers their candles. For these NAXIS builds the chart from
+live prices. It starts empty and fills in while NAXIS runs (on the phone: while the app is running). These charts have no volume and no
+predictions; they are never used for training. Coins that Binance lists get full history, indicators and predictions.
+
+## 17. Small coins
+Most of your trading is in small coins, so NAXIS scans them too. Besides Binance it now also uses KuCoin and MEXC candles (many small coins are
+listed there), and it checks that the price matches CoinDCX so a different coin with the same name is never used. Up to 40 small coins
+(volume above about $20,000 a day, spread under 2.5%) are scanned in rotation. The Market page shows each coin's **Spread**: on small coins the
+gap between buy and sell price can eat your profit on top of the 2.2% fees, so avoid coins with an orange spread.
+Honest limits: the prediction model learns from the coins in your history, so run `python3 -m app.cli backfill` and `train` again to include small
+coins. Small coins are more random and easier to manipulate, so judge the Predictions page and its accuracy record before trusting any signal.

@@ -43,13 +43,15 @@ def cmd_backfill(n):
     rows, bad = c.tickers()
     market.store_tickers(conn, rows)
     syms = market.liquid_symbols(conn, n)
-    print(f"{len(rows)} pairs found via {c.last_price_source} ({bad} invalid skipped). Downloading candles for {len(syms)} liquid coins.")
+    syms += market.small_symbols(conn, config.SMALL_N, exclude=set(syms))      # small coins too (Binance, KuCoin, MEXC feeds)
+    print(f"{len(rows)} pairs found via {c.last_price_source} ({bad} invalid skipped). "
+          f"Downloading candles for {len(syms)} coins (liquid + small).")
     ok, last_err = 0, None
     for i, s in enumerate(syms, 1):
         got = None
         for lim in (1000, 500, 200):
             try:
-                got = c.candles(s, "5m", lim)
+                got, feed = c.candles_any(s, "5m", lim)
                 break
             except Exception as e:
                 last_err = e
@@ -60,9 +62,10 @@ def cmd_backfill(n):
                 continue
             market.store_candles(conn, s, got)
             ok += 1
-            print(f"  {i}/{len(syms)} {s}: {len(got)} candles, newest {age}s old")
+            print(f"  {i}/{len(syms)} {s}: {len(got)} candles from {feed}, newest {age}s old")
         else:
-            print(f"  {i}/{len(syms)} {s}: FAILED ({last_err})")
+            print(f"  {i}/{len(syms)} {s}: no feed has it ({str(last_err)[:90]}); NAXIS will build its chart from live prices")
+            market.add_live(conn, s)
     if ok == 0:
         print("\nNothing saved. Run:  python3 -m app.cli diagnose   and send the output to Claude.")
     else:

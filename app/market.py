@@ -29,6 +29,8 @@ class Client:
         self.price_source = price_source or os.environ.get("NAXIS_PRICE_SOURCE", "coindcx")
         self.candle_source = candle_source or os.environ.get("NAXIS_CANDLE_SOURCE", "binance")
         self.inr_rate = None
+        self.last_prices = {}
+        self.symbol_feed = {}
         self._bhost = 0
         self.min_interval = min_interval
         self._last = 0.0
@@ -180,36 +182,109 @@ class Client:
         """CoinDCX INR coins are measured on the matching Binance USDT market (same coin, same movements)."""
         return symbol[:-3] + "USDT" if symbol.endswith("INR") else symbol
 
-    def _binance_candles(self, symbol, interval="5m", limit=500):
-        data = self._binance_get("/api/v3/klines", {"symbol": self._binance_symbol(symbol), "interval": interval,
-                                                    "limit": min(limit, 1000)})
-        if not isinstance(data, list):
-            raise ApiError("binance klines: unexpected format")
-        scale = 1.0
+    def _scale_for(self, symbol):
         if symbol.endswith("INR"):
             if not self.inr_rate:
                 raise ApiError("USDT/INR rate unknown yet (the ticker has to run first)")
-            scale = self.inr_rate
+            return self.inr_rate
+        return 1.0
+
+    def _check_row(self, ts, o, h, l, c, v):
+        if min(o, h, l, c) <= 0 or v < 0 or h < max(o, c, l) * 0.9999 or l > min(o, c, h) * 1.0001:
+            raise ValueError("inconsistent candle")
+
+    def _klines_rows(self, data, symbol):
+        """Binance-style klines: [openTime, open, high, low, close, volume, ...] (Binance and MEXC share this format)."""
+        if not isinstance(data, list):
+            raise ApiError("klines: unexpected format")
+        scale = self._scale_for(symbol)
         rows, seen = [], set()
         for k in data:
             try:
                 ts = int(k[0]) // 1000
                 o, h, l, c, v = (float(x) for x in k[1:6])
-                if min(o, h, l, c) <= 0 or v < 0 or h < max(o, c, l) * 0.9999 or l > min(o, c, h) * 1.0001:
-                    raise ValueError("inconsistent candle")
+                self._check_row(ts, o, h, l, c, v)
                 if ts in seen:
                     continue
                 seen.add(ts)
                 rows.append((ts, o * scale, h * scale, l * scale, c * scale, v))
-            except (IndexError, ValueError, TypeError):
+            except (IndexError, KeyError, ValueError, TypeError):
                 self.rejected += 1
         rows.sort()
         return rows
+
+    def _binance_candles(self, symbol, interval="5m", limit=500):
+        data = self._binance_get("/api/v3/klines", {"symbol": self._binance_symbol(symbol), "interval": interval,
+                                                    "limit": min(limit, 1000)})
+        return self._klines_rows(data, symbol)
 
     def _binance_orderbook(self, symbol, depth=10):
         d = self._binance_get("/api/v3/depth", {"symbol": self._binance_symbol(symbol), "limit": 20})
         b = sum(float(q) for _, q in d["bids"][:depth])
         a = sum(float(q) for _, q in d["asks"][:depth])
+        return b / (a + b) if a + b > 0 else 0.5
+
+
+    # ---------------------------------------------------------------- MEXC (lists many small coins; Binance-style API)
+    MEXC_HOST = "https://api.mexc.com"
+
+    def _mexc_get(self, path, params=None):
+        try:
+            return self.get_json(self.MEXC_HOST + path, params, retries=0)
+        except ApiError as e:
+            if "HTTP 400" in str(e):
+                raise SymbolNotFound(f"{params.get('symbol') if params else path} is not listed on MEXC")
+            raise
+
+    def _mexc_candles(self, symbol, interval="5m", limit=500):
+        data = self._mexc_get("/api/v3/klines", {"symbol": self._binance_symbol(symbol), "interval": interval,
+                                                 "limit": min(limit, 1000)})
+        return self._klines_rows(data, symbol)
+
+    def _mexc_orderbook(self, symbol, depth=10):
+        d = self._mexc_get("/api/v3/depth", {"symbol": self._binance_symbol(symbol), "limit": 20})
+        b = sum(float(q) for _, q in d["bids"][:depth])
+        a = sum(float(q) for _, q in d["asks"][:depth])
+        return b / (a + b) if a + b > 0 else 0.5
+
+    # ---------------------------------------------------------------- KuCoin (CoinDCX sources many small coins from it)
+    KUCOIN_HOST = "https://api.kucoin.com"
+
+    def _kucoin_symbol(self, symbol):
+        base = symbol[:-3] if symbol.endswith("INR") else symbol[:-4]
+        return base + "-USDT"
+
+    def _kucoin_get(self, path, params):
+        d = self.get_json(self.KUCOIN_HOST + path, params, retries=0)
+        if not isinstance(d, dict) or str(d.get("code")) != "200000":
+            msg = d.get("msg") if isinstance(d, dict) else "unexpected format"
+            raise SymbolNotFound(f"KuCoin: {msg}")
+        return d["data"]
+
+    def _kucoin_candles(self, symbol, interval="5m", limit=500):
+        now = int(time.time())
+        data = self._kucoin_get("/api/v1/market/candles", {"type": "5min", "symbol": self._kucoin_symbol(symbol),
+                                                           "startAt": now - min(limit, 1500) * 300 - 300, "endAt": now + 300})
+        scale = self._scale_for(symbol)
+        rows, seen = [], set()
+        for k in data:          # KuCoin order: [time, open, CLOSE, HIGH, LOW, volume, turnover], newest first
+            try:
+                ts = int(k[0])
+                o, c, h, l, v = (float(x) for x in k[1:6])
+                self._check_row(ts, o, h, l, c, v)
+                if ts in seen:
+                    continue
+                seen.add(ts)
+                rows.append((ts, o * scale, h * scale, l * scale, c * scale, v))
+            except (IndexError, KeyError, ValueError, TypeError):
+                self.rejected += 1
+        rows.sort()
+        return rows
+
+    def _kucoin_orderbook(self, symbol, depth=10):
+        d = self._kucoin_get("/api/v1/market/orderbook/level2_20", {"symbol": self._kucoin_symbol(symbol)})
+        b = sum(float(x[1]) for x in d["bids"][:depth])
+        a = sum(float(x[1]) for x in d["asks"][:depth])
         return b / (a + b) if a + b > 0 else 0.5
 
     # ---------------------------------------------------------------- public methods used by the rest of NAXIS
@@ -221,6 +296,7 @@ class Client:
             try:
                 rows, bad = self._coindcx_tickers() if src == "coindcx" else self._binance_tickers()
                 self.last_price_source = src
+                self.last_prices = {r["symbol"]: r["price"] for r in rows}
                 for r in rows:
                     if r["symbol"] == "USDTINR":
                         self.inr_rate = r["price"]
@@ -242,29 +318,52 @@ class Client:
         return self._binance_candles(symbol, interval, limit) if self.candle_source == "binance" \
             else self._coindcx_candles(symbol, interval, limit)
 
+    FEED_ORDER = ["binance", "kucoin", "mexc", "coindcx"]
+
+    def _feed_candles(self, feed, symbol, interval, limit):
+        if feed == "binance":
+            return self._binance_candles(symbol, interval, limit)
+        if feed == "kucoin":
+            return self._kucoin_candles(symbol, interval, limit)
+        if feed == "mexc":
+            return self._mexc_candles(symbol, interval, limit)
+        try:
+            return self._coindcx_candles(symbol, interval, limit)
+        except ApiError:
+            return self._coindcx_candles(symbol, interval, limit, use_limit=False)
+
     def candles_any(self, symbol, interval="5m", limit=200):
-        """Candles from the preferred feed, falling back to the other one. Only fresh candles are accepted.
+        """Candles from the first feed that has the coin: Binance, KuCoin, MEXC, then CoinDCX (your preferred feed goes first).
+        Only fresh candles are accepted, and the price must match CoinDCX (so a different coin with the same name is rejected).
         Returns (rows, feed_name). Raises ApiError with a plain explanation if no feed has the coin."""
-        feeds = ["binance", "coindcx"] if self.candle_source == "binance" else ["coindcx", "binance"]
+        order = [self.candle_source] + [f for f in self.FEED_ORDER if f != self.candle_source]
         problems = []
-        for feed in feeds:
+        for feed in order:
             try:
-                if feed == "binance":
-                    rows = self._binance_candles(symbol, interval, limit)
-                else:
-                    try:
-                        rows = self._coindcx_candles(symbol, interval, limit)
-                    except ApiError:
-                        rows = self._coindcx_candles(symbol, interval, limit, use_limit=False)
+                rows = self._feed_candles(feed, symbol, interval, limit)
                 if not rows:
                     raise ApiError("no usable candles")
                 age = time.time() - rows[-1][0]
                 if age > 1800:
                     raise ApiError(f"candles are stale (newest is {int(age // 3600)}h old)")
+                ref = self.last_prices.get(symbol)
+                if feed != "coindcx" and ref and abs(rows[-1][4] / ref - 1) > config.PRICE_MATCH_TOL:
+                    raise ApiError("price does not match CoinDCX: probably a different coin with the same name")
+                self.symbol_feed[symbol] = feed
                 return rows, feed
-            except ApiError as e:
-                problems.append(f"{feed}: {str(e)[:90]}")
+            except Exception as e:      # a feed that misbehaves in any way is simply skipped
+                problems.append(f"{feed}: {str(e)[:80]}")
         raise ApiError("; ".join(problems))
+
+    def orderbook_for(self, symbol, feed=None):
+        feed = feed or self.symbol_feed.get(symbol) or self.candle_source
+        if feed == "kucoin":
+            return self._kucoin_orderbook(symbol)
+        if feed == "mexc":
+            return self._mexc_orderbook(symbol)
+        if feed == "binance":
+            return self._binance_orderbook(symbol)
+        return self._coindcx_orderbook(symbol)
 
     def orderbook_ratio(self, symbol, depth=10):
         return self._binance_orderbook(symbol, depth) if self.candle_source == "binance" \
@@ -316,6 +415,25 @@ def liquid_symbols(conn, top_n=None, now=None):
     return syms[:top_n] if top_n else syms
 
 
+def small_symbols(conn, n=None, exclude=(), now=None):
+    """Thin-market coins worth scanning: enough volume to trade, spread under 2.5%, one pair per coin."""
+    now = now or time.time()
+    rate = inr_rate(conn)
+    best = {}
+    for r in conn.execute("SELECT symbol, volume_quote, bid, ask FROM market_latest WHERE ts >= ?", (now - 600,)):
+        inr = r["symbol"].endswith("INR")
+        base = r["symbol"][:-3] if inr else r["symbol"][:-4]
+        vol = r["volume_quote"] / rate if inr else r["volume_quote"]
+        if base in STABLES or r["symbol"] in exclude or vol < config.SMALL_MIN_VOLUME_USDT or r["bid"] <= 0 or r["ask"] <= 0:
+            continue
+        if (r["ask"] - r["bid"]) / r["ask"] > config.SMALL_MAX_SPREAD:
+            continue
+        if base not in best or vol > best[base][0]:
+            best[base] = (vol, r["symbol"])
+    out = [s for _, s in sorted(best.values(), reverse=True)]
+    return out[:n] if n else out
+
+
 def load_arrays(conn, symbol, limit=500, interval="5m"):
     rows = conn.execute("SELECT ts,open,high,low,close,volume FROM candles WHERE symbol=? AND interval=? "
                         "ORDER BY ts DESC LIMIT ?", (symbol, interval, limit)).fetchall()
@@ -329,3 +447,53 @@ def client_from_settings(conn, fetch=None, min_interval=0.2):
     return Client(fetch=fetch, min_interval=min_interval,
                   price_source=os.environ.get("NAXIS_PRICE_SOURCE") or db.get_setting(conn, "price_source", "coindcx"),
                   candle_source=os.environ.get("NAXIS_CANDLE_SOURCE") or db.get_setting(conn, "candle_source", "binance"))
+
+
+# ---------------------------------------------------------------- charts built from live prices
+# Some coins exist only on CoinDCX and no exchange offers candles for them. NAXIS builds 5-minute candles
+# from the live prices it sees. They start empty and fill in while NAXIS runs. They have no volume.
+def live_set(conn):
+    try:
+        return set(json.loads(db.get_setting(conn, "live_symbols", "[]")))
+    except Exception:
+        return set()
+
+
+def add_live(conn, symbol):
+    s = live_set(conn)
+    if symbol not in s and len(s) < 150:
+        s.add(symbol)
+        db.set_setting(conn, "live_symbols", json.dumps(sorted(s)))
+
+
+def remove_live(conn, symbol):
+    s = live_set(conn)
+    if symbol in s:
+        s.discard(symbol)
+        db.set_setting(conn, "live_symbols", json.dumps(sorted(s)))
+
+
+def update_live_candles(conn, rows, symbols, now=None, state=None):
+    """rows: [{'symbol','price'}]. Updates the forming 5-minute candle of each symbol in `symbols`."""
+    now = int(now or time.time())
+    bucket = now // 300 * 300
+    state = state if state is not None else {}
+    n = 0
+    for r in rows:
+        s = r["symbol"]
+        if s not in symbols:
+            continue
+        p = r["price"]
+        cur = state.get(s)
+        if cur is None or cur[0] != bucket:
+            ex = conn.execute("SELECT open,high,low FROM candles WHERE symbol=? AND interval='5m' AND ts=?", (s, bucket)).fetchone()
+            cur = [bucket, ex[0], ex[1], ex[2], p] if ex else [bucket, p, p, p, p]
+        cur[2] = max(cur[2], p)
+        cur[3] = min(cur[3], p)
+        cur[4] = p
+        state[s] = cur
+        conn.execute("INSERT OR REPLACE INTO candles(symbol,interval,ts,open,high,low,close,volume) VALUES(?,?,?,?,?,?,?,0)",
+                     (s, "5m", bucket, cur[1], cur[2], cur[3], cur[4]))
+        n += 1
+    conn.commit()
+    return n

@@ -45,6 +45,8 @@ def run(client=None):
         age = int(time.time() - rows[-1][0])
         return f"{len(rows)} candles, newest {age}s old"
     res.append(_try("Binance candles", b_candles))
+    res.append(_try("KuCoin candles (small coins)", lambda: f"{len(c._kucoin_candles('BTCUSDT', '5m', 5))} candles"))
+    res.append(_try("MEXC candles (small coins)", lambda: f"{len(c._mexc_candles('BTCUSDT', '5m', 5))} candles"))
     res.append(_try("Binance order book", lambda: f"buyers {c._binance_orderbook('BTCUSDT') * 100:.0f}%"))
 
     from . import news as n

@@ -29,6 +29,8 @@ class Monitor:
         self.client = client
         self.stop = threading.Event()
         self.no_feed = {}
+        self.live_state = {}
+        self.small_cursor = 0
         self.status = {}
         self.threads = []
 
@@ -39,6 +41,9 @@ class Monitor:
             db.add_issue(conn, "ticker", f"{bad} of {len(rows) + bad} rows were invalid")
         now = int(time.time())
         market.store_tickers(conn, rows, now)
+        live = market.live_set(conn)
+        if live:
+            market.update_live_candles(conn, rows, live, now, self.live_state)
         last = float(db.get_setting(conn, "last_snapshot", 0))
         if now - last >= config.SNAPSHOT_EVERY_SEC:
             liquid = set(market.liquid_symbols(conn))
@@ -46,28 +51,42 @@ class Monitor:
             db.set_setting(conn, "last_snapshot", now)
         paper.guard_check(conn, {r["symbol"]: r["price"] for r in rows})
 
+    def pick_coins(self, conn):
+        """Big liquid coins + watchlist + positions every minute; small coins in rotation (a few per minute)."""
+        big = tier2_symbols(conn)
+        small = [s for s in market.small_symbols(conn, config.SMALL_N, exclude=set(big))]
+        if small:
+            k = self.small_cursor % len(small)
+            part = (small + small)[k:k + config.SMALL_PER_CYCLE]
+            self.small_cursor = k + config.SMALL_PER_CYCLE
+            part = list(dict.fromkeys(part))
+        else:
+            part = []
+        return big + part
+
     def tier2_cycle(self, conn):
         mid, model, meta = learning.load_active_model(conn)
-        for sym in tier2_symbols(conn):
+        for sym in self.pick_coins(conn):
             if self.stop.is_set():
                 break
-            if time.time() - self.no_feed.get(sym, 0) < 1800:
-                continue                      # no feed has this coin: retry only every 30 minutes
-            try:
-                have = conn.execute("SELECT COUNT(*) FROM candles WHERE symbol=? AND interval='5m'", (sym,)).fetchone()[0]
-                rows, _feed = self.client.candles_any(sym, "5m", 500 if have < 300 else 30)
-                market.store_candles(conn, sym, rows)
-            except Exception as e:
-                self.no_feed[sym] = time.time()
-                db.add_issue(conn, "nofeed:" + sym, e)
-                continue
-            try:
-                ob = self.client.orderbook_ratio(sym)
-            except Exception:
-                ob = None
+            ob = None
+            if time.time() - self.no_feed.get(sym, 0) >= 1800:    # coins no exchange has: retry only every 30 minutes
+                try:
+                    have = conn.execute("SELECT COUNT(*) FROM candles WHERE symbol=? AND interval='5m'", (sym,)).fetchone()[0]
+                    rows, feed = self.client.candles_any(sym, "5m", 500 if have < 300 else 30)
+                    market.store_candles(conn, sym, rows)
+                    market.remove_live(conn, sym)
+                    try:
+                        ob = self.client.orderbook_for(sym, feed)
+                    except Exception:
+                        ob = None
+                except Exception as e:
+                    self.no_feed[sym] = time.time()
+                    market.add_live(conn, sym)                    # NAXIS will build this coin's chart from live prices
+                    db.add_issue(conn, "nofeed:" + sym, e)
             extra = [news.news_score(conn, sym)] if meta.get("use_news") else None
             res = scanner.analyze_symbol(conn, sym, ob, model, mid, extra=extra)
-            if res and model:
+            if res and model and res["probs"]:
                 self.maybe_predict(conn, res, meta, mid, ob, extra)
 
     def maybe_predict(self, conn, res, meta, mid, ob, extra):
@@ -81,7 +100,8 @@ class Monitor:
         scanner.record_prediction(conn, res, "baseline", mid, predict(meta["baseline"], f), ["baseline: past average rates only"])
         thr = meta.get("alert_p_up")
         if thr is not None and res["probs"][0] >= thr:
-            p = res["price"]
+            live = conn.execute("SELECT price FROM market_latest WHERE symbol=?", (res["symbol"],)).fetchone()
+            p = live["price"] if live else res["price"]        # show the CoinDCX price you would actually pay
             db.add_alert(conn, "info", "signal", res["symbol"],
                          f"{res['symbol']}: UP signal ({res['probs'][0] * 100:.0f}% chance of +4% before -2%)",
                          f"Price {p:g}. Target {p * 1.04:g}, stop {p * 0.98:g}. Net if target hit: "

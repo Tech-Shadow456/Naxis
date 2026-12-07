@@ -50,6 +50,12 @@ TOP_N = 30
 MIN_VOLUME_USDT = 200000.0
 MAX_SPREAD = 0.004
 DEFAULT_INR_RATE = 85.0
+# Small coins (thin markets): scanned in rotation so the PC and phone stay light
+SMALL_MIN_VOLUME_USDT = 20000.0
+SMALL_MAX_SPREAD = 0.025
+SMALL_N = int(os.environ.get("NAXIS_SMALL_N", "40"))
+SMALL_PER_CYCLE = 10
+PRICE_MATCH_TOL = 0.15      # a candle feed whose price is >15% away from CoinDCX is probably a different coin with the same name
 TICKER_SEC_IDLE = 15
 TICKER_SEC_POSITIONS = 5
 TIER2_SEC = 60

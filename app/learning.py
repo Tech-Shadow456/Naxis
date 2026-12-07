@@ -20,6 +20,8 @@ def build_dataset(conn, max_rows=12000, use_news=False, min_candles=120):
     for s in syms:
         a = load_arrays(conn, s, limit=200000)
         c, h, l, v, ts = a["c"], a["h"], a["l"], a["v"], a["ts"]
+        if not any(v):
+            continue                    # price-only charts (no volume) are not used for training
         for i in range(30, len(c) - H):
             if ts[i + H] - ts[i] != H * S or ts[i] - ts[i - 20] != 20 * S:
                 continue

@@ -106,6 +106,99 @@ class TestOnDemand(Base):
             srv.server_close()
 
 
+class TestLiveCharts(Base):
+    def test_update_live_candles_tracks_open_high_low_close(self):
+        state = {}
+        t = 1_700_000_100
+        for price, now in ((10.0, t), (12.0, t + 20), (9.0, t + 40), (11.0, t + 60)):
+            market.update_live_candles(self.conn, [{"symbol": "AAAUSDT", "price": price}], {"AAAUSDT"}, now, state)
+        r = self.conn.execute("SELECT open,high,low,close,volume,COUNT(*) FROM candles").fetchone()
+        self.assertEqual(tuple(r), (10.0, 12.0, 9.0, 11.0, 0.0, 1))
+        market.update_live_candles(self.conn, [{"symbol": "AAAUSDT", "price": 11.5}], {"AAAUSDT"}, t + 400, state)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM candles").fetchone()[0], 2)
+        market.update_live_candles(self.conn, [{"symbol": "ZZZUSDT", "price": 1}], {"AAAUSDT"}, t, state)  # not in the set
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM candles WHERE symbol='ZZZUSDT'").fetchone()[0], 0)
+        state.clear()                                            # app restart: continues the same candle from the database
+        market.update_live_candles(self.conn, [{"symbol": "AAAUSDT", "price": 13.0}], {"AAAUSDT"}, t + 60, state)
+        self.assertEqual(self.conn.execute("SELECT high FROM candles WHERE ts=?", (t // 300 * 300,)).fetchone()[0], 13.0)
+
+    def test_coin_without_any_feed_gets_live_chart(self):
+        c = market.Client(fetch=fake_fetch_factory(), min_interval=0)
+        mon = monitor.Monitor(self.db_path, c)
+        mon.ticker_cycle(self.conn)
+        srv = server.make_server(self.db_path, mon, "127.0.0.1", 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            port = srv.server_address[1]
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/coin?symbol=NOFEEDUSDT", timeout=20) as r:
+                d = json.loads(r.read())
+            self.assertTrue(d["live_chart"])
+            self.assertEqual(len(d["candles"]), 1)               # seeded with the live price
+            self.assertIn("live prices", d["candle_note"])
+            mon.ticker_cycle(self.conn)                            # later cycles keep building it
+            self.assertIn("NOFEEDUSDT", market.live_set(self.conn))
+            self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM candles WHERE symbol='NOFEEDUSDT'").fetchone()[0], 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_tier2_marks_unfed_coins_and_never_predicts_without_volume(self):
+        from app import learning, predictor, scanner
+        c = market.Client(fetch=fake_fetch_factory(), min_interval=0)
+        mon = monitor.Monitor(self.db_path, c)
+        mon.ticker_cycle(self.conn)
+        mon.tier2_cycle(self.conn)
+        self.assertIn("NOFEEDUSDT", market.live_set(self.conn))
+        self.assertNotIn("BTCUSDT", market.live_set(self.conn))
+        # a price-only chart: scanned, but no probabilities even when a model exists
+        market.store_candles(self.conn, "FLATUSDT", [(r[0], r[1], r[2], r[3], r[4], 0.0) for r in make_candles(200)])
+        model = predictor.baseline_model(["UP", "DOWN", "EXPIRED"], 8)
+        res = scanner.analyze_symbol(self.conn, "FLATUSDT", None, model, 1)
+        self.assertIsNotNone(res)
+        self.assertIsNone(res["probs"])
+        market.store_candles(self.conn, "REALUSDT", make_candles(200))
+        self.assertIsNotNone(scanner.analyze_symbol(self.conn, "REALUSDT", None, model, 1)["probs"])
+        # and price-only charts are never used for training
+        self.assertFalse([r for r in learning.build_dataset(self.conn, min_candles=100) if r[1] == "FLATUSDT"])
+        self.assertTrue([r for r in learning.build_dataset(self.conn, min_candles=100) if r[1] == "REALUSDT"])
+
+
+class TestSmallCoinScanning(Base):
+    def test_monitor_scans_small_coins_with_full_predictions(self):
+        from app import learning
+        c = market.Client(fetch=fake_fetch_factory(), min_interval=0)
+        mon = monitor.Monitor(self.db_path, c)
+        mon.ticker_cycle(self.conn)
+        for s in ("BTCUSDT", "ETHUSDT"):                                  # an approved model so predictions are made
+            market.store_candles(self.conn, s, make_candles(900, seed=len(s) + 3, vol=0.012))
+        learning.approve(self.conn, learning.train_candidate(self.conn, epochs=2)["id"])
+        mon.tier2_cycle(self.conn)
+        for sym in ("KCONLYUSDT", "MEXONLYUSDT"):
+            self.assertGreater(self.conn.execute("SELECT COUNT(*) FROM candles WHERE symbol=?", (sym,)).fetchone()[0], 200, sym)
+            sc = self.conn.execute("SELECT p_up FROM scores WHERE symbol=?", (sym,)).fetchone()
+            self.assertIsNotNone(sc, sym)
+            self.assertIsNotNone(sc["p_up"], sym + " should get probabilities")
+            self.assertNotIn(sym, market.live_set(self.conn))
+        self.assertIn("NOFEEDUSDT", market.live_set(self.conn))          # truly feedless coin falls back to the live chart
+        self.assertIsNone(self.conn.execute("SELECT p_up FROM scores WHERE symbol='NOFEEDUSDT'").fetchone()
+                          and self.conn.execute("SELECT p_up FROM scores WHERE symbol='NOFEEDUSDT'").fetchone()["p_up"])
+
+    def test_small_coins_rotate(self):
+        c = market.Client(fetch=fake_fetch_factory(), min_interval=0)
+        mon = monitor.Monitor(self.db_path, c)
+        mon.ticker_cycle(self.conn)
+        from app import config
+        old = config.SMALL_PER_CYCLE
+        config.SMALL_PER_CYCLE = 1
+        try:
+            seen = set()
+            for _ in range(4):
+                seen |= {s for s in mon.pick_coins(self.conn) if s in ("KCONLYUSDT", "MEXONLYUSDT")}
+            self.assertEqual(seen, {"KCONLYUSDT", "MEXONLYUSDT"})
+        finally:
+            config.SMALL_PER_CYCLE = old
+
+
 class TestMisc(Base):
     def test_assistant_commands(self):
         self.assertIn("top", assistant.reply(self.conn, "help"))

@@ -29,7 +29,7 @@ function drawChart(cv, d, live) {
   const cs = d.candles.map(r => ({t: r[0], o: r[1], h: r[2], l: r[3], c: r[4], v: r[5]}));
   if (!cs.length) { g.fillStyle = "#7d889c"; g.fillText(d.candle_note || "Loading candles for this coin... (first open can take a few seconds)", 20, 30); return; }
   if (live) { const k = cs[cs.length - 1]; k.c = live; k.h = Math.max(k.h, live); k.l = Math.min(k.l, live); }
-  const R = 70, T = 8, ph = H * 0.74, vh = H * 0.18, n = cs.length, w = (W - R - 6) / n;
+  const R = 70, T = 8, ph = H * 0.74, vh = H * 0.18, n = cs.length, w = Math.min((W - R - 6) / n, 18);
   let hi = Math.max(...cs.map(k => k.h)), lo = Math.min(...cs.map(k => k.l));
   (d.positions || []).forEach(p => { hi = Math.max(hi, p.target_price); lo = Math.min(lo, p.stop_price); });
   const pad = (hi - lo) * .05 || hi * .01; hi += pad; lo -= pad;
@@ -53,7 +53,7 @@ function drawChart(cv, d, live) {
 }
 function drawRsi(cv, arr) {
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight; cv.width = W * dpr; cv.height = H * dpr;
-  const g = cv.getContext("2d"); g.scale(dpr, dpr); const R = 70, w = (W - R - 6) / arr.length, y = v => H - 4 - v / 100 * (H - 8);
+  const g = cv.getContext("2d"); g.scale(dpr, dpr); const R = 70, w = Math.min((W - R - 6) / arr.length, 18), y = v => H - 4 - v / 100 * (H - 8);
   g.strokeStyle = "#222b3a"; [30, 70].forEach(v => { g.beginPath(); g.moveTo(0, y(v)); g.lineTo(W - R, y(v)); g.stroke(); });
   g.fillStyle = "#7d889c"; g.font = "11px system-ui"; g.fillText("RSI 30", W - R + 6, y(30) + 4); g.fillText("RSI 70", W - R + 6, y(70) + 4);
   g.strokeStyle = "#4cc2ff"; g.beginPath(); let st = false; arr.forEach((v, i) => { if (v == null) return; const x = i * w + w / 2; st ? g.lineTo(x, y(v)) : (g.moveTo(x, y(v)), st = true); }); g.stroke();
@@ -84,21 +84,21 @@ async function pageHome() {
 }
 
 async function pageMarket() {
-  $("#view").innerHTML = `<h1>Market</h1><div class="sub">Every USDT and INR coin on CoinDCX. Click a row for the live chart. Click a heading to sort.</div>
+  $("#view").innerHTML = `<h1>Market</h1><div class="sub">Every USDT and INR coin on CoinDCX. Click a row for the live chart. Click a heading to sort. Spread is the gap between buy and sell price: a wide spread (orange) eats your profit on top of the 2.2% fees.</div>
   <div class="card"><div class="row" style="margin-bottom:10px"><input id="mf" placeholder="Filter, e.g. BTC"><span class="muted" id="mc"></span></div><div class="tablewrap"><table><thead><tr>
-  ${[["symbol", "Coin"], ["price", "Price"], ["change_24h", "24h %"], ["trend", "Trend"], ["score", "Score"], ["p_up", "P(up)"], ["rsi", "RSI"], ["volume_quote", "Volume"]].map(([k, t]) => `<th data-k="${k}">${t}</th>`).join("")}
+  ${[["symbol", "Coin"], ["price", "Price"], ["change_24h", "24h %"], ["spread", "Spread"], ["trend", "Trend"], ["score", "Score"], ["p_up", "P(up)"], ["rsi", "RSI"], ["volume_quote", "Volume"]].map(([k, t]) => `<th data-k="${k}">${t}</th>`).join("")}
   </tr></thead><tbody id="mt"></tbody></table></div></div>`;
   let rows = [];
   const show = () => { const f = $("#mf").value.toUpperCase(); let r = rows.filter(x => x.symbol.includes(f)); r.sort((a, b) => ((a[sortKey] ?? -1e18) > (b[sortKey] ?? -1e18) ? 1 : -1) * sortDir || 0);
-    $("#mc").textContent = r.length + " shown"; $("#mt").innerHTML = r.slice(0, 400).map(x => `<tr class="click" onclick="location.hash='#/coin/${x.symbol}'"><td>${esc(x.symbol)}</td><td>${num(x.price, 6)}</td><td class="${cls(x.change_24h)}">${pct(x.change_24h, 1)}</td><td class="${x.trend == "UP" ? "up" : x.trend == "DOWN" ? "down" : "muted"}">${x.trend || "–"}</td><td>${x.score == null ? "–" : Math.round(x.score)}</td><td>${x.p_up == null ? "–" : Math.round(x.p_up * 100) + "%"}</td><td>${x.rsi == null ? "–" : Math.round(x.rsi)}</td><td>${num(x.volume_quote, 0)}</td></tr>`).join(""); };
+    $("#mc").textContent = r.length + " shown"; $("#mt").innerHTML = r.slice(0, 400).map(x => `<tr class="click" onclick="location.hash='#/coin/${x.symbol}'"><td>${esc(x.symbol)}</td><td>${num(x.price, 6)}</td><td class="${cls(x.change_24h)}">${pct(x.change_24h, 1)}</td><td class="${x.spread > 1 ? "warn" : "muted"}">${x.spread == null ? "–" : x.spread.toFixed(2) + "%"}</td><td class="${x.trend == "UP" ? "up" : x.trend == "DOWN" ? "down" : "muted"}">${x.trend || "–"}</td><td>${x.score == null ? "–" : Math.round(x.score)}</td><td>${x.p_up == null ? "–" : Math.round(x.p_up * 100) + "%"}</td><td>${x.rsi == null ? "–" : Math.round(x.rsi)}</td><td>${num(x.volume_quote, 0)}</td></tr>`).join(""); };
   document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => { const k = th.dataset.k; sortDir = sortKey == k ? -sortDir : -1; sortKey = k; show(); });
   $("#mf").oninput = show;
-  async function draw() { rows = (await api("/api/market")).rows; show(); }
+  async function draw() { rows = (await api("/api/market")).rows; rows.forEach(r => r.spread = r.ask > 0 && r.bid > 0 ? (r.ask - r.bid) / r.ask * 100 : null); show(); }
   await draw(); setTimer(draw, 10000);
 }
 
 async function pageCoin(sym) {
-  $("#view").innerHTML = `<div id="ch"></div><div class="grid two" style="margin-top:14px"><div><div class="card"><canvas id="cv" style="height:360px"></canvas><div class="muted" id="tip" style="margin:6px 0">Yellow = 9-candle average, purple = 21-candle average. 5-minute candles.</div><canvas id="rv" style="height:90px"></canvas></div>
+  $("#view").innerHTML = `<div id="ch"></div><div class="grid two" style="margin-top:14px"><div><div class="card"><div id="lc"></div><canvas id="cv" style="height:360px"></canvas><div class="muted" id="tip" style="margin:6px 0">Yellow = 9-candle average, purple = 21-candle average. 5-minute candles.</div><canvas id="rv" style="height:90px"></canvas></div>
   <div class="card" style="margin-top:14px"><h2>News about this coin</h2><div id="cn"></div></div></div><div id="side"></div></div>`;
   let last = null;
   async function draw() {
@@ -107,13 +107,14 @@ async function pageCoin(sym) {
     <div style="margin-left:auto" class="row"><button class="ghost" id="wb">${d.watching ? "Unwatch" : "Watch"}</button><button class="ghost" id="bb">Ask Brain</button></div></div>`;
     $("#wb").onclick = async () => { await api("/api/watch", {symbol: sym, on: !d.watching}); draw(); };
     $("#bb").onclick = async () => { $("#bb").textContent = "thinking..."; try { const r = await api("/api/brain/opinion", {symbol: sym}); toast("Brain says " + r.opinion, r.text); } catch (e) { toast("Brain", e.message); } $("#bb").textContent = "Ask Brain"; draw(); };
+    $("#lc").innerHTML = d.live_chart ? `<div class="note">${esc(d.candle_note || "Chart built from live prices (no exchange candles exist for this coin).")}</div>` : "";
     drawChart($("#cv"), d, m && m.price); drawRsi($("#rv"), d.rsi);
     $("#cn").innerHTML = d.news.map(n => `<div style="margin-bottom:8px"><a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title)}</a><div class="muted">${esc(n.source)} · ${ago(n.ts)} · sentiment ${n.sentiment}</div></div>`).join("") || "<div class='muted'>No news matched this coin yet.</div>";
     const bar = (l, v, c) => `<div>${l} <b>${v == null ? "–" : Math.round(v * 100) + "%"}</b></div><div class="bar"><i style="width:${(v || 0) * 100}%;background:${c}"></i></div>`;
     const lastModel = d.predictions.find(p => p.source == "model");
     const price = m ? m.price : 0;
     $("#side").innerHTML = `<div class="card"><h2>Prediction (next 60 min)</h2>${s && s.p_up != null ? bar("UP: +4% first", s.p_up, "#26c281") + bar("DOWN: -2% first", s.p_down, "#ef4a5b") + bar("Neither", s.p_expired, "#7d889c") +
-      `<div class="muted">A probability, not a promise. A +4% target needs about a 2.2% rise just to break even after fees and TDS.</div>` : `<div class="note">No approved prediction model yet. Open the Learning page to train and approve one.</div>`}
+      `<div class="muted">A probability, not a promise. A +4% target needs about a 2.2% rise just to break even after fees and TDS.</div>` : `<div class="note">${d.live_chart ? "No prediction for coins that only have a live-price chart." : "No approved prediction model yet. Open the Learning page to train and approve one."}</div>`}
       ${lastModel ? `<div style="margin-top:8px"><b>Why:</b><ul>${lastModel.reasons.split(" | ").map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>` : ""}
       ${s ? `<div class="muted">Score ${Math.round(s.score)}/100 · RSI ${Math.round(s.rsi)} · volume ${num(s.vol_ratio, 1)}x · buyers ${s.ob_ratio == null ? "–" : Math.round(s.ob_ratio * 100) + "%"} of order book</div>` : ""}</div>
       <div class="card" style="margin-top:14px"><h2>Track this coin (stop-loss guard)</h2><div class="muted" style="margin-bottom:8px">Enter what you bought. NAXIS only watches; it never trades.</div>
