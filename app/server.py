@@ -7,8 +7,8 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import assistant, backup, brain, config, db, evaluator, learning, market, news, paper, scanner
-from .indicators import rsi as rsi_fn, sma
+from . import assistant, backup, brain, config, db, evaluator, learning, market, momentum, news, paper, scanner
+from .indicators import rsi as rsi_fn, sma, ema_series, vwap_series, atr_series, macd_series, boll_series
 
 
 def rsi_series(c):
@@ -49,7 +49,7 @@ def api_market(conn, qs, app):
         "SELECT m.symbol,m.price,m.change_24h,m.volume_quote,m.bid,m.ask,s.score,s.trend,s.rsi,s.ret_1h,s.p_up,s.p_down,"
         "s.ob_ratio FROM market_latest m LEFT JOIN scores s ON s.symbol=m.symbol ORDER BY m.volume_quote DESC").fetchall()
     out = [dict(r) for r in rows if q in r["symbol"]]
-    return {"rows": out[:600], "total": len(out)}
+    return {"rows": out, "total": len(out)}          # every coin: low-volume coins must never be cut off
 
 
 LIVE_NOTE = ("No exchange offers candles for this coin, so NAXIS builds the chart from live prices. "
@@ -93,8 +93,15 @@ def api_coin(conn, qs, app):
     sym = (qs.get("symbol", [""])[0]).upper()
     note = ensure_candles(conn, app, sym)
     cs = conn.execute("SELECT ts,open,high,low,close,volume FROM candles WHERE symbol=? AND interval='5m' "
-                      "ORDER BY ts DESC LIMIT 150", (sym,)).fetchall()[::-1]
+                      "ORDER BY ts DESC LIMIT 300", (sym,)).fetchall()[::-1]
     closes = [r[4] for r in cs]
+    ts_, hs, ls, vs = [r[0] for r in cs], [r[2] for r in cs], [r[3] for r in cs], [r[5] for r in cs]
+    macd_l, macd_s, macd_h = macd_series(closes)
+    bb_up, bb_lo = boll_series(closes)
+    ind = {"ema9": ema_series(closes, 9), "ema21": ema_series(closes, 21), "ema50": ema_series(closes, 50),
+           "vwap": vwap_series(ts_, hs, ls, closes, vs) if cs else [], "atr": atr_series(hs, ls, closes) if cs else [],
+           "macd": macd_l, "macd_signal": macd_s, "macd_hist": macd_h, "bb_up": bb_up, "bb_lo": bb_lo,
+           "has_volume": any(v > 0 for v in vs)}
     m = conn.execute("SELECT * FROM market_latest WHERE symbol=?", (sym,)).fetchone()
     sc = conn.execute("SELECT * FROM scores WHERE symbol=?", (sym,)).fetchone()
     preds = [dict(r) for r in conn.execute("SELECT * FROM predictions WHERE symbol=? ORDER BY id DESC LIMIT 6", (sym,))]
@@ -104,7 +111,7 @@ def api_coin(conn, qs, app):
     pos = [dict(r) for r in conn.execute("SELECT * FROM paper_positions WHERE symbol=? AND status='open'", (sym,))]
     return {"symbol": sym, "candle_note": note, "live_chart": sym in market.live_set(conn), "market": dict(m) if m else None, "score": dict(sc) if sc else None,
             "candles": [list(r) for r in cs], "sma9": sma_series(closes, 9), "sma21": sma_series(closes, 21),
-            "rsi": rsi_series(closes), "predictions": preds, "news": news.news_for_symbol(conn, sym, 8),
+            "rsi": rsi_series(closes), "ind": ind, "predictions": preds, "news": news.news_for_symbol(conn, sym, 8),
             "positions": pos, "watching": bool(conn.execute("SELECT 1 FROM watchlist WHERE symbol=?", (sym,)).fetchone())}
 
 
@@ -145,6 +152,13 @@ def api_settings(conn, qs, app):
             "brain": brain.status()}
 
 
+def api_momentum(conn, qs, app):
+    rows = [dict(r) for r in conn.execute(
+        "SELECT id,ts,symbol,rule,gain,entry_price,status,outcome,risky,risk_note FROM momentum_signals ORDER BY id DESC LIMIT 60")]
+    return {"settings": momentum.settings(conn), "stats": momentum.stats(conn), "risk_stats": momentum.risk_stats(conn), "recent": rows,
+            "breakeven": config.BREAKEVEN_MOVE * 100}
+
+
 def api_chat(conn, qs, app):
     rows = conn.execute("SELECT role,content,ts FROM chat_messages ORDER BY id DESC LIMIT 30").fetchall()[::-1]
     return {"rows": [dict(r) for r in rows]}
@@ -163,7 +177,7 @@ def api_home(conn, qs, app):
 GET = {"/api/health": api_health, "/api/market": api_market, "/api/coin": api_coin, "/api/positions": api_positions,
        "/api/predictions": api_predictions, "/api/accuracy": api_accuracy, "/api/news": api_news,
        "/api/alerts": api_alerts, "/api/learning": api_learning, "/api/settings": api_settings,
-       "/api/chat": api_chat, "/api/home": api_home}
+       "/api/chat": api_chat, "/api/home": api_home, "/api/momentum": api_momentum}
 
 
 # ---------------------------------------------------------------- POST handlers
@@ -261,6 +275,26 @@ def post_settings(conn, body, app):
     return {"ok": True}
 
 
+MOM_LIMITS = {"on": (0, 1), "spike_1m": (0.1, 50), "gain_5m": (0.1, 100), "gain_10m": (0.1, 100), "gain_15m": (0.1, 100),
+              "climb_step": (0.1, 50), "cooldown_min": (0, 240), "min_volume_usdt": (0, 1e9), "max_spread_pct": (0, 20), "inr": (0, 1),
+              "risk_on": (0, 1), "risk_volume_usdt": (0, 1e9), "risk_spread_pct": (0.1, 20)}
+
+
+def post_momentum_settings(conn, body, app):
+    saved = {}
+    for k, (lo, hi) in MOM_LIMITS.items():
+        if k in body:
+            try:
+                v = float(body[k])
+            except (TypeError, ValueError):
+                raise ValueError(f"{k} must be a number")
+            if not lo <= v <= hi:
+                raise ValueError(f"{k} must be between {lo:g} and {hi:g}")
+            db.set_setting(conn, "mom_" + k, v)
+            saved[k] = v
+    return {"ok": True, "saved": saved, "settings": momentum.settings(conn)}
+
+
 def post_brain_opinion(conn, body, app):
     from . import scanner
     sym = str(body["symbol"]).upper()
@@ -287,7 +321,7 @@ POST = {"/api/chat": post_chat, "/api/positions/add": post_pos_add, "/api/positi
         "/api/watch": post_watch, "/api/alerts/ack": post_ack, "/api/learning/train": post_train,
         "/api/learning/approve": post_approve, "/api/learning/reject": post_reject,
         "/api/learning/rollback": post_rollback, "/api/backup": post_backup, "/api/settings": post_settings,
-        "/api/brain/opinion": post_brain_opinion}
+        "/api/brain/opinion": post_brain_opinion, "/api/momentum/settings": post_momentum_settings}
 
 
 class Handler(BaseHTTPRequestHandler):

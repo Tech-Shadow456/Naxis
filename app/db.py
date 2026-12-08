@@ -47,11 +47,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS ix_alert_ref ON alerts(ref);
 CREATE TABLE IF NOT EXISTS chat_messages(id INTEGER PRIMARY KEY, ts INTEGER, role TEXT, content TEXT);
 CREATE TABLE IF NOT EXISTS watchlist(symbol TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS data_issues(id INTEGER PRIMARY KEY, ts INTEGER, source TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS momentum_signals(
+  id INTEGER PRIMARY KEY, ts INTEGER, symbol TEXT, rule TEXT, gain REAL, entry_price REAL,
+  status TEXT DEFAULT 'open', outcome TEXT, resolved_ts INTEGER, risky INTEGER DEFAULT 0, risk_note TEXT);
+CREATE INDEX IF NOT EXISTS ix_mom_status ON momentum_signals(status, ts);
 """
 
 TABLES = ["market_latest", "market_snapshots", "candles", "scores", "news", "predictions",
           "prediction_outcomes", "paper_positions", "paper_trades", "model_versions", "experiments",
-          "app_settings", "alerts", "chat_messages", "watchlist", "data_issues"]
+          "app_settings", "alerts", "chat_messages", "watchlist", "data_issues", "momentum_signals"]
 
 
 def connect(path=None):
@@ -68,6 +72,10 @@ def connect(path=None):
 def init_db(path=None):
     conn = connect(path)
     conn.executescript(SCHEMA)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(momentum_signals)")]
+    for name, ddl in (("risky", "INTEGER DEFAULT 0"), ("risk_note", "TEXT")):   # upgrade an older table in place
+        if name not in cols:
+            conn.execute(f"ALTER TABLE momentum_signals ADD COLUMN {name} {ddl}")
     conn.commit()
     return conn
 

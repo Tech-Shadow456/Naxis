@@ -30,6 +30,7 @@ class Client:
         self.candle_source = candle_source or os.environ.get("NAXIS_CANDLE_SOURCE", "binance")
         self.inr_rate = None
         self.last_prices = {}
+        self.last_rejected = []
         self.symbol_feed = {}
         self._bhost = 0
         self.min_interval = min_interval
@@ -87,20 +88,26 @@ class Client:
         if not isinstance(data, list):
             raise ApiError("ticker: unexpected format")
         out, bad = [], 0
+        self.last_rejected = []
         for t in data:
+            m = "?"
             try:
                 m = str(t["market"])
                 if not (m.endswith("USDT") or m.endswith("INR")):
                     continue
-                price = float(t["last_price"])
+                price = float(t.get("last_price") or 0)
+                bid, ask = float(t.get("bid") or 0), float(t.get("ask") or 0)
+                if price <= 0 and bid > 0 and ask > 0:
+                    price = (bid + ask) / 2          # no recent trade, but live quotes exist: still list the coin
                 vol = float(t.get("volume") or 0)
-                if price <= 0 or vol < 0:
+                if price < 0 or vol < 0:                  # a coin with no trades and no quotes is still listed (price 0)
                     raise ValueError("bad numbers")
-                out.append({"symbol": m, "price": price, "bid": float(t.get("bid") or 0),
-                            "ask": float(t.get("ask") or 0), "volume_quote": vol * price,
+                out.append({"symbol": m, "price": price, "bid": bid, "ask": ask, "volume_quote": vol * price,
                             "change_24h": float(t.get("change_24_hour") or 0)})
-            except (KeyError, ValueError, TypeError):
+            except (KeyError, ValueError, TypeError) as e:
                 bad += 1
+                if len(self.last_rejected) < 10:
+                    self.last_rejected.append(f"{m} ({e})")
         self.rejected += bad
         return out, bad
 
@@ -484,6 +491,8 @@ def update_live_candles(conn, rows, symbols, now=None, state=None):
         if s not in symbols:
             continue
         p = r["price"]
+        if p <= 0:
+            continue
         cur = state.get(s)
         if cur is None or cur[0] != bucket:
             ex = conn.execute("SELECT open,high,low FROM candles WHERE symbol=? AND interval='5m' AND ts=?", (s, bucket)).fetchone()

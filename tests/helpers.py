@@ -96,6 +96,8 @@ def fake_fetch_factory(candle_n=600, binance_down_hosts=(), coindcx_down=False):
                 {"market": "NOFEEDUSDT", "last_price": "0.5", "bid": "0.499", "ask": "0.501", "volume": "9000000", "change_24_hour": "3"},
                 {"market": "KCONLYUSDT", "last_price": "2", "bid": "1.98", "ask": "2.02", "volume": "50000", "change_24_hour": "8"},
                 {"market": "MEXONLYUSDT", "last_price": "0.3", "bid": "0.298", "ask": "0.302", "volume": "400000", "change_24_hour": "12"},
+                {"market": "QUSDT", "last_price": "0", "bid": "0", "ask": "0", "volume": "0", "change_24_hour": "0"},
+                {"market": "NOTRADEUSDT", "last_price": "0", "bid": "1.0", "ask": "1.2", "volume": "0", "change_24_hour": "0"},
                 {"market": "JUNKUSDT", "last_price": "-1", "bid": "0", "ask": "0", "volume": "5", "change_24_hour": "0"},
                 {"market": "WIDEUSDT", "last_price": "10", "bid": "5", "ask": "15", "volume": "99999999", "change_24_hour": "0"},
                 {"market": "BTCBTC", "last_price": "1", "volume": "1"},

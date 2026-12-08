@@ -4,21 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NAXIS</title>
+<meta name="theme-color" content="#070a12">
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <div id="app">
   <aside>
-    <div class="brand"><span class="logo">N</span> NAXIS</div>
+    <div class="brand"><img class="logo" src="/logo.svg" alt=""> NAXIS</div>
     <nav id="nav">
-      <a href="#/home" data-r="home">Home</a>
-      <a href="#/market" data-r="market">Market</a>
-      <a href="#/positions" data-r="positions">Positions</a>
-      <a href="#/predictions" data-r="predictions">Predictions</a>
-      <a href="#/news" data-r="news">News</a>
-      <a href="#/learning" data-r="learning">Learning</a>
-      <a href="#/alerts" data-r="alerts">Alerts</a>
-      <a href="#/settings" data-r="settings">Settings</a>
+      <a href="#/home" data-r="home"><i>🏠</i><span>Home</span></a>
+      <a href="#/market" data-r="market"><i>📊</i><span>Market</span></a>
+      <a href="#/positions" data-r="positions"><i>💼</i><span>Positions</span></a>
+      <a href="#/momentum" data-r="momentum"><i>⚡</i><span>Momentum</span></a>
+      <a href="#/predictions" data-r="predictions"><i>🎯</i><span>Predictions</span></a>
+      <a href="#/news" data-r="news"><i>📰</i><span>News</span></a>
+      <a href="#/learning" data-r="learning"><i>🧠</i><span>Learning</span></a>
+      <a href="#/alerts" data-r="alerts"><i>🔔</i><span>Alerts</span></a>
+      <a href="#/settings" data-r="settings"><i>⚙️</i><span>Settings</span></a>
     </nav>
     <div class="foot" id="foot">starting...</div>
   </aside>
@@ -27,11 +30,13 @@
       <input id="q" placeholder="Search a coin, e.g. SOLUSDT, then press Enter" autocomplete="off">
       <span id="live" class="pill">connecting</span>
       <a id="bell" href="#/alerts" class="pill">Alerts 0</a>
+      <button id="me" class="me" aria-label="Profile"></button>
     </header>
     <div id="view"></div>
   </main>
 </div>
 <div id="toasts"></div>
+<script src="/chart.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

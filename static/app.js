@@ -22,46 +22,43 @@ function toast(title, msg, level) {
 function beep() { try { const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain(); o.connect(g); g.connect(a.destination); o.frequency.value = 880; g.gain.value = .15; o.start(); o.stop(a.currentTime + .25); } catch (e) {} }
 function setTimer(fn, ms) { if (timer) clearInterval(timer); timer = setInterval(() => fn().catch(e => console.log(e)), ms); }
 
-// ------------------------------------------------------------------ chart
-function drawChart(cv, d, live) {
-  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
-  cv.width = W * dpr; cv.height = H * dpr; const g = cv.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
-  const cs = d.candles.map(r => ({t: r[0], o: r[1], h: r[2], l: r[3], c: r[4], v: r[5]}));
-  if (!cs.length) { g.fillStyle = "#7d889c"; g.fillText(d.candle_note || "Loading candles for this coin... (first open can take a few seconds)", 20, 30); return; }
-  if (live) { const k = cs[cs.length - 1]; k.c = live; k.h = Math.max(k.h, live); k.l = Math.min(k.l, live); }
-  const R = 70, T = 8, ph = H * 0.74, vh = H * 0.18, n = cs.length, w = Math.min((W - R - 6) / n, 18);
-  let hi = Math.max(...cs.map(k => k.h)), lo = Math.min(...cs.map(k => k.l));
-  (d.positions || []).forEach(p => { hi = Math.max(hi, p.target_price); lo = Math.min(lo, p.stop_price); });
-  const pad = (hi - lo) * .05 || hi * .01; hi += pad; lo -= pad;
-  const y = p => T + (hi - p) / (hi - lo) * (ph - T);
-  g.font = "11px system-ui"; g.fillStyle = "#7d889c"; g.strokeStyle = "#1c2433"; g.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) { const p = lo + (hi - lo) * i / 4, yy = y(p); g.beginPath(); g.moveTo(0, yy); g.lineTo(W - R, yy); g.stroke(); g.fillText(num(p, p < 1 ? 6 : 2), W - R + 6, yy + 4); }
-  const vmax = Math.max(...cs.map(k => k.v)) || 1;
-  cs.forEach((k, i) => {
-    const x = i * w + w / 2, up = k.c >= k.o, col = up ? "#26c281" : "#ef4a5b";
-    g.strokeStyle = col; g.fillStyle = col;
-    g.beginPath(); g.moveTo(x, y(k.h)); g.lineTo(x, y(k.l)); g.stroke();
-    const yo = y(k.o), yc = y(k.c); g.fillRect(x - w * .35, Math.min(yo, yc), w * .7, Math.max(1, Math.abs(yo - yc)));
-    g.globalAlpha = .45; const bh = k.v / vmax * vh; g.fillRect(x - w * .35, H - bh, w * .7, bh); g.globalAlpha = 1;
-  });
-  const line = (arr, col) => { g.strokeStyle = col; g.lineWidth = 1.4; g.beginPath(); let st = false; arr.forEach((v, i) => { if (v == null) return; const x = i * w + w / 2; st ? g.lineTo(x, y(v)) : (g.moveTo(x, y(v)), st = true); }); g.stroke(); g.lineWidth = 1; };
-  line(d.sma9, "#ffd166"); line(d.sma21, "#b388ff");
-  (d.positions || []).forEach(p => [[p.entry_price, "#4cc2ff", "buy"], [p.stop_price, "#ef4a5b", "stop"], [p.target_price, "#26c281", "target"]].forEach(([v, c, l]) => {
-    g.strokeStyle = c; g.setLineDash([5, 4]); g.beginPath(); g.moveTo(0, y(v)); g.lineTo(W - R, y(v)); g.stroke(); g.setLineDash([]); g.fillStyle = c; g.fillText(l, 6, y(v) - 3); }));
-  const last = cs[cs.length - 1]; g.fillStyle = last.c >= last.o ? "#26c281" : "#ef4a5b"; g.fillRect(W - R, y(last.c) - 9, R, 18); g.fillStyle = "#04120b"; g.fillText(num(last.c, last.c < 1 ? 6 : 2), W - R + 4, y(last.c) + 4);
-  cv.__lay = {cs, w, d};
+// ------------------------------------------------------------------ avatars and profile picture
+function avatar(sym, size = 26) {
+  const base = String(sym || "?").replace(/(USDT|INR)$/, "") || "?";
+  let h = 0; for (const ch of base) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return `<span class="av" style="width:${size}px;height:${size}px;font-size:${Math.round(size * (base.length > 3 ? .3 : .36))}px;background:linear-gradient(135deg,hsl(${h},75%,58%),hsl(${(h + 45) % 360},70%,38%))">${esc(base.slice(0, 4))}</span>`;
 }
-function drawRsi(cv, arr) {
-  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight; cv.width = W * dpr; cv.height = H * dpr;
-  const g = cv.getContext("2d"); g.scale(dpr, dpr); const R = 70, w = Math.min((W - R - 6) / arr.length, 18), y = v => H - 4 - v / 100 * (H - 8);
-  g.strokeStyle = "#222b3a"; [30, 70].forEach(v => { g.beginPath(); g.moveTo(0, y(v)); g.lineTo(W - R, y(v)); g.stroke(); });
-  g.fillStyle = "#7d889c"; g.font = "11px system-ui"; g.fillText("RSI 30", W - R + 6, y(30) + 4); g.fillText("RSI 70", W - R + 6, y(70) + 4);
-  g.strokeStyle = "#4cc2ff"; g.beginPath(); let st = false; arr.forEach((v, i) => { if (v == null) return; const x = i * w + w / 2; st ? g.lineTo(x, y(v)) : (g.moveTo(x, y(v)), st = true); }); g.stroke();
+const coinCell = sym => `<span class="coincell">${avatar(sym)}<b>${esc(sym)}</b></span>`;
+const PRESETS = [["#4cc2ff", "#7b61ff"], ["#2ee59d", "#0aa37f"], ["#ff9f43", "#ff5470"], ["#b388ff", "#ff5fa2"], ["#ffd166", "#ff9f43"], ["#5eead4", "#3b82f6"]];
+function getMe() { try { return JSON.parse(localStorage.getItem("naxis_me") || "{}"); } catch (e) { return {}; } }
+function setMe(o) { try { localStorage.setItem("naxis_me", JSON.stringify(o)); } catch (e) { toast("Could not save", "This browser blocks local storage, so the picture is kept only until you close the app."); window.__me = o; } renderMe(); }
+function renderMe() {
+  const me = Object.assign({}, window.__me || {}, getMe()), el = $("#me"); if (!el) return;
+  const p = PRESETS[me.preset || 0] || PRESETS[0];
+  el.innerHTML = me.img ? `<img src="${me.img}" alt="">` : `<span style="background:linear-gradient(135deg,${p[0]},${p[1]})">${esc((me.name || "N").trim().slice(0, 1).toUpperCase() || "N")}</span>`;
+}
+function openMe() {
+  const old = $("#mepanel"); if (old) { old.remove(); return; }
+  const me = getMe(), d = document.createElement("div"); d.id = "mepanel"; d.className = "mepanel";
+  d.innerHTML = `<h2>Your profile</h2><input id="men" placeholder="Your name" value="${esc(me.name || "")}" maxlength="20"><div class="row" style="margin:10px 0">${PRESETS.map((c, i) => `<button class="sw ${!me.img && (me.preset || 0) == i ? "on" : ""}" data-i="${i}" style="background:linear-gradient(135deg,${c[0]},${c[1]})"></button>`).join("")}</div>
+    <div class="row"><button id="mep">Choose photo</button><button class="ghost" id="mer">Remove photo</button><button class="ghost" id="mex">Close</button></div><input type="file" id="mef" accept="image/*" hidden>`;
+  document.body.appendChild(d);
+  $("#men").oninput = e => { setMe(Object.assign(getMe(), {name: e.target.value})); if (location.hash.startsWith("#/home") || !location.hash) route(); };
+  d.querySelectorAll(".sw").forEach(b => b.onclick = () => { const m = getMe(); delete m.img; m.preset = +b.dataset.i; setMe(m); d.remove(); });
+  $("#mep").onclick = () => $("#mef").click(); $("#mex").onclick = () => d.remove();
+  $("#mer").onclick = () => { const m = getMe(); delete m.img; setMe(m); d.remove(); };
+  $("#mef").onchange = e => {
+    const f = e.target.files[0]; if (!f) return; const img = new Image(), url = URL.createObjectURL(f);
+    img.onload = () => { const c = document.createElement("canvas"), k = Math.min(1, 160 / Math.min(img.width, img.height)), w = img.width * k, h = img.height * k; c.width = c.height = 160;
+      const g = c.getContext("2d"); g.drawImage(img, (160 - w) / 2, (160 - h) / 2, w, h); URL.revokeObjectURL(url);
+      const m = getMe(); m.img = c.toDataURL("image/jpeg", .85); setMe(m); d.remove(); };
+    img.onerror = () => toast("Could not read that picture", "Try a JPG or PNG photo."); img.src = url;
+  };
 }
 
 // ------------------------------------------------------------------ pages
 async function pageHome() {
-  $("#view").innerHTML = `<h1>Welcome back</h1><div class="sub">Live market overview, your positions and your assistant.</div>
+  $("#view").innerHTML = `<h1>Welcome back${getMe().name ? ", " + esc(getMe().name) : ""}</h1><div class="sub">Live market overview, your positions and your assistant.</div><div class="strip" id="strip"></div>
   <div class="grid two"><div><div class="card" style="margin-bottom:14px"><h2>Assistant</h2><div class="chat" id="chat"></div>
   <div class="row"><input id="ci" style="flex:1" placeholder="Ask: top, positions, accuracy, news, explain SOLUSDT, help"><button id="cs">Send</button></div></div>
   <div class="grid" id="cards"></div></div><div><div class="card" style="margin-bottom:14px"><h2>Breaking news</h2><div id="hnews"></div></div><div class="card"><h2>Alerts</h2><div id="halerts"></div></div></div></div>`;
@@ -71,7 +68,8 @@ async function pageHome() {
   await loadChat();
   async function draw() {
     const h = await api("/api/home");
-    const mv = l => l.map(r => `<tr class="click" onclick="location.hash='#/coin/${r.symbol}'"><td>${esc(r.symbol)}</td><td>${num(r.price, 6)}</td><td class="${cls(r.change_24h)}">${pct(r.change_24h, 1)}</td></tr>`).join("");
+    const mv = l => l.map(r => `<tr class="click" onclick="location.hash='#/coin/${r.symbol}'"><td>${coinCell(r.symbol)}</td><td>${num(r.price, 6)}</td><td class="${cls(r.change_24h)}">${pct(r.change_24h, 1)}</td></tr>`).join("");
+    $("#strip").innerHTML = h.gainers.slice(0, 8).map(r => `<a class="chipc" href="#/coin/${r.symbol}">${avatar(r.symbol, 22)}<span>${esc(r.symbol.replace(/(USDT|INR)$/, ""))}</span><b class="${cls(r.change_24h)}">${pct(r.change_24h, 1)}</b></a>`).join("");
     const a = h.accuracy;
     $("#cards").innerHTML = `<div class="card"><h2>Market</h2><div class="big">${h.coins}</div><div class="muted">coins monitored</div></div>
     <div class="card"><h2>Open positions</h2><div class="big ${cls(h.pnl_total)}">${num(h.pnl_total)}</div><div class="muted">${h.positions.length} open, net of all costs</div></div>
@@ -88,9 +86,9 @@ async function pageMarket() {
   <div class="card"><div class="row" style="margin-bottom:10px"><input id="mf" placeholder="Filter, e.g. BTC"><span class="muted" id="mc"></span></div><div class="tablewrap"><table><thead><tr>
   ${[["symbol", "Coin"], ["price", "Price"], ["change_24h", "24h %"], ["spread", "Spread"], ["trend", "Trend"], ["score", "Score"], ["p_up", "P(up)"], ["rsi", "RSI"], ["volume_quote", "Volume"]].map(([k, t]) => `<th data-k="${k}">${t}</th>`).join("")}
   </tr></thead><tbody id="mt"></tbody></table></div></div>`;
-  let rows = [];
+  let rows = [], limit = 300;
   const show = () => { const f = $("#mf").value.toUpperCase(); let r = rows.filter(x => x.symbol.includes(f)); r.sort((a, b) => ((a[sortKey] ?? -1e18) > (b[sortKey] ?? -1e18) ? 1 : -1) * sortDir || 0);
-    $("#mc").textContent = r.length + " shown"; $("#mt").innerHTML = r.slice(0, 400).map(x => `<tr class="click" onclick="location.hash='#/coin/${x.symbol}'"><td>${esc(x.symbol)}</td><td>${num(x.price, 6)}</td><td class="${cls(x.change_24h)}">${pct(x.change_24h, 1)}</td><td class="${x.spread > 1 ? "warn" : "muted"}">${x.spread == null ? "–" : x.spread.toFixed(2) + "%"}</td><td class="${x.trend == "UP" ? "up" : x.trend == "DOWN" ? "down" : "muted"}">${x.trend || "–"}</td><td>${x.score == null ? "–" : Math.round(x.score)}</td><td>${x.p_up == null ? "–" : Math.round(x.p_up * 100) + "%"}</td><td>${x.rsi == null ? "–" : Math.round(x.rsi)}</td><td>${num(x.volume_quote, 0)}</td></tr>`).join(""); };
+    $("#mc").innerHTML = (r.length > limit ? limit + " of " + r.length + " coins shown. " : r.length + " coins. ") + (r.length > limit ? '<a href="#" id="ma">Show all</a>' : ""); if ($("#ma")) $("#ma").onclick = e => { e.preventDefault(); limit = 1e6; show(); }; $("#mt").innerHTML = r.slice(0, limit).map(x => `<tr class="click" onclick="location.hash='#/coin/${x.symbol}'"><td>${coinCell(x.symbol)}</td><td>${x.price > 0 ? num(x.price, 8) : "–"}</td><td class="${cls(x.change_24h)}">${pct(x.change_24h, 1)}</td><td class="${x.spread > 1 ? "warn" : "muted"}">${x.spread == null ? "–" : x.spread.toFixed(2) + "%"}</td><td class="${x.trend == "UP" ? "up" : x.trend == "DOWN" ? "down" : "muted"}">${x.trend || "–"}</td><td>${x.score == null ? "–" : Math.round(x.score)}</td><td>${x.p_up == null ? "–" : Math.round(x.p_up * 100) + "%"}</td><td>${x.rsi == null ? "–" : Math.round(x.rsi)}</td><td>${num(x.volume_quote, 0)}</td></tr>`).join(""); };
   document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => { const k = th.dataset.k; sortDir = sortKey == k ? -sortDir : -1; sortKey = k; show(); });
   $("#mf").oninput = show;
   async function draw() { rows = (await api("/api/market")).rows; rows.forEach(r => r.spread = r.ask > 0 && r.bid > 0 ? (r.ask - r.bid) / r.ask * 100 : null); show(); }
@@ -98,17 +96,17 @@ async function pageMarket() {
 }
 
 async function pageCoin(sym) {
-  $("#view").innerHTML = `<div id="ch"></div><div class="grid two" style="margin-top:14px"><div><div class="card"><div id="lc"></div><canvas id="cv" style="height:360px"></canvas><div class="muted" id="tip" style="margin:6px 0">Yellow = 9-candle average, purple = 21-candle average. 5-minute candles.</div><canvas id="rv" style="height:90px"></canvas></div>
+  $("#view").innerHTML = `<div id="ch"></div><div class="grid two" style="margin-top:14px"><div><div class="card"><div id="lc"></div><div id="chart"></div><div class="muted" style="margin-top:6px">5-minute candles. EMA = fast-moving average, VWAP = average price weighted by volume, ATR = how far a candle normally moves.</div></div>
   <div class="card" style="margin-top:14px"><h2>News about this coin</h2><div id="cn"></div></div></div><div id="side"></div></div>`;
-  let last = null;
+  let last = null; const chart = NChart.create($("#chart"));
   async function draw() {
     const d = await api("/api/coin?symbol=" + encodeURIComponent(sym)); last = d; const m = d.market, s = d.score;
-    $("#ch").innerHTML = `<div class="row"><div><h1>${esc(sym)} <span class="tag">${s ? esc(s.trend) : "no scan yet"}</span></h1><div class="big">${m ? num(m.price, 8) : "–"} <span class="${cls(m && m.change_24h)}" style="font-size:16px">${m ? pct(m.change_24h, 2) : ""}</span></div></div>
+    $("#ch").innerHTML = `<div class="row"><div><h1 class="coinh">${avatar(sym, 38)}${esc(sym)} <span class="tag">${s ? esc(s.trend) : "no scan yet"}</span></h1><div class="big">${m ? num(m.price, 8) : "–"} <span class="${cls(m && m.change_24h)}" style="font-size:16px">${m ? pct(m.change_24h, 2) : ""}</span></div></div>
     <div style="margin-left:auto" class="row"><button class="ghost" id="wb">${d.watching ? "Unwatch" : "Watch"}</button><button class="ghost" id="bb">Ask Brain</button></div></div>`;
     $("#wb").onclick = async () => { await api("/api/watch", {symbol: sym, on: !d.watching}); draw(); };
     $("#bb").onclick = async () => { $("#bb").textContent = "thinking..."; try { const r = await api("/api/brain/opinion", {symbol: sym}); toast("Brain says " + r.opinion, r.text); } catch (e) { toast("Brain", e.message); } $("#bb").textContent = "Ask Brain"; draw(); };
     $("#lc").innerHTML = d.live_chart ? `<div class="note">${esc(d.candle_note || "Chart built from live prices (no exchange candles exist for this coin).")}</div>` : "";
-    drawChart($("#cv"), d, m && m.price); drawRsi($("#rv"), d.rsi);
+    chart.update(d, m && m.price);
     $("#cn").innerHTML = d.news.map(n => `<div style="margin-bottom:8px"><a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title)}</a><div class="muted">${esc(n.source)} · ${ago(n.ts)} · sentiment ${n.sentiment}</div></div>`).join("") || "<div class='muted'>No news matched this coin yet.</div>";
     const bar = (l, v, c) => `<div>${l} <b>${v == null ? "–" : Math.round(v * 100) + "%"}</b></div><div class="bar"><i style="width:${(v || 0) * 100}%;background:${c}"></i></div>`;
     const lastModel = d.predictions.find(p => p.source == "model");
@@ -124,7 +122,6 @@ async function pageCoin(sym) {
       ${d.positions.map(p => `<div class="note" style="margin-top:10px">Open: bought ${p.entry_price} x ${p.qty}, stop ${num(p.stop_price, 6)}, target ${num(p.target_price, 6)} <span class="tag">${p.level || "ok"}</span></div>`).join("")}</div>`;
     $("#pa").onclick = async () => { try { await api("/api/positions/add", {symbol: sym, price: $("#pp").value, qty: $("#pq").value, stop: $("#ps").value, target: $("#pt").value}); toast("Position added", "The guard is watching " + sym + " every 5 seconds."); draw(); } catch (e) { toast("Could not add", e.message); } };
   }
-  $("#cv").onmousemove = e => { const L = $("#cv").__lay; if (!L) return; const i = Math.floor(e.offsetX / L.w); const k = L.cs[i]; if (k) $("#tip").textContent = new Date(k.t * 1000).toLocaleTimeString() + "  O " + num(k.o, 6) + "  H " + num(k.h, 6) + "  L " + num(k.l, 6) + "  C " + num(k.c, 6) + "  Vol " + num(k.v, 0); };
   await draw(); setTimer(draw, 5000);
 }
 
@@ -204,8 +201,34 @@ async function pageSettings() {
   await draw(); setTimer(draw, 10000);
 }
 
+const RULE_LABEL = {spike: "1-min spike", m5: "5-min", m10: "10-min", m15: "15-min", climb: "Gradual climb"};
+async function pageMomentum() {
+  $("#view").innerHTML = `<h1>Momentum alerts</h1><div class="sub">You get a phone alert when a coin rises fast, using your bot's rules. Each alert is saved and judged later (did it reach +4% before -2% within 60 minutes?), so you can see which rule really works.</div><div class="grid"><div class="card" id="mset"></div><div class="card"><h2>Which rule works?</h2><div id="mst"></div></div></div><div class="card" style="margin-top:14px"><h2>Recent momentum alerts</h2><div class="tablewrap" id="mrc"></div></div>`;
+  const F = [["spike_1m", "Fast spike in 1 min (%)"], ["gain_5m", "Gain in 5 min (%)"], ["gain_10m", "Gain in 10 min (%)"], ["gain_15m", "Gain in 15 min (%)"], ["climb_step", "Gradual climb: each 5-min step (%)"], ["cooldown_min", "Cooldown per coin and rule (minutes, 0 = none)"], ["min_volume_usdt", "HIDE coins under this daily volume ($, 0 = off)"], ["max_spread_pct", "HIDE wide-spread or stale coins above (%, 0 = off)"], ["risk_volume_usdt", "Risk warning: daily volume under ($)"], ["risk_spread_pct", "Risk warning: spread above (%)"]];
+  let built = false;
+  async function draw() {
+    const d = await api("/api/momentum"), s = d.settings;
+    if (!built) {
+      built = true;
+      $("#mset").innerHTML = `<h2>Your rules</h2><label class="row" style="margin-bottom:8px"><input type="checkbox" id="m_on" ${s.on ? "checked" : ""}> Momentum alerts on</label><label class="row" style="margin-bottom:8px"><input type="checkbox" id="m_risk_on" ${s.risk_on ? "checked" : ""}> ⚠️ Special RISK WARNING on alerts for risky-looking coins</label>` +
+        F.map(([k, l]) => `<div class="row" style="justify-content:space-between;margin-bottom:6px"><span>${l}</span><input id="m_${k}" value="${s[k]}" size="8" inputmode="decimal"></div>`).join("") +
+        `<label class="row" style="margin:8px 0"><input type="checkbox" id="m_inr" ${s.inr ? "checked" : ""}> Also alert on INR pairs (duplicates the USDT ones)</label><button id="m_save">Save rules</button>
+        <div class="muted" style="margin-top:8px">Buying after a jump needs about another +${num(d.breakeven, 1)}% just to cover fees and TDS. Cooldown and hiding are OFF, so a coin that keeps rising alerts on every check (set a cooldown if it gets noisy). Coins that look risky (low volume, wide spread, old price, one-trade jump) are NOT hidden: their alert starts with ⚠️ RISKY and lists the reasons.</div>`;
+      $("#m_save").onclick = async () => {
+        const b = {on: $("#m_on").checked ? 1 : 0, inr: $("#m_inr").checked ? 1 : 0, risk_on: $("#m_risk_on").checked ? 1 : 0}; F.forEach(([k]) => b[k] = $("#m_" + k).value);
+        try { await api("/api/momentum/settings", b); toast("Saved", "Your momentum rules are active."); } catch (e) { toast("Could not save", e.message); }
+      };
+    }
+    $("#mst").innerHTML = `<table><thead><tr><th>Rule</th><th>Judged</th><th>Reached +4%</th><th>Win rate</th><th>Avg net</th></tr></thead><tbody>${d.stats.map(r => `<tr><td>${esc(r.name)}${r.pending ? ` <span class="muted">(${r.pending} waiting)</span>` : ""}</td><td>${r.judged}</td><td>${r.up}</td><td>${r.win_rate == null ? "–" : Math.round(r.win_rate * 100) + "%"}</td><td class="${cls(r.avg_net)}">${r.avg_net == null ? "–" : pct(r.avg_net * 100, 2)}</td></tr>`).join("")}</tbody></table><div class="muted" style="margin-top:8px">Avg net is after fees, GST and TDS (before tax). You need about 70% wins to come out ahead. Judge a rule only after 30 or more results.</div>`;
+    const rs = d.risk_stats, line = (n, x) => `${n}: ${x.judged} judged, ${x.win_rate == null ? "–" : Math.round(x.win_rate * 100) + "% reached +4% first"}`;
+    $("#mst").insertAdjacentHTML("beforeend", `<div style="margin-top:8px"><b>Risky vs normal alerts</b><div class="muted">${line("⚠️ Risky", rs.risky)}<br>${line("Normal", rs.normal)}</div></div>`);
+    $("#mrc").innerHTML = `<table><thead><tr><th>Coin</th><th>Rule</th><th>Move</th><th>Price</th><th>When</th><th>Result</th></tr></thead><tbody>${d.recent.map(r => `<tr class="click" onclick="location.hash='#/coin/${esc(r.symbol)}'"><td>${coinCell(r.symbol)}${r.risky ? ` <span class="tag warn" title="${esc(r.risk_note || "")}">⚠️ risky</span>` : ""}</td><td>${esc(RULE_LABEL[r.rule] || r.rule)}</td><td class="up">+${num(r.gain, 1)}%</td><td>${num(r.entry_price, 6)}</td><td>${ago(r.ts)}</td><td class="${r.outcome == "UP" ? "up" : r.outcome == "DOWN" ? "down" : "muted"}">${r.outcome || "waiting"}</td></tr>`).join("") || "<tr><td colspan=6 class='muted'>No momentum alerts yet. They appear when a coin matches your rules.</td></tr>"}</tbody></table>`;
+  }
+  await draw(); setTimer(draw, 10000);
+}
+
 // ------------------------------------------------------------------ router and alerts
-const pages = {home: pageHome, market: pageMarket, positions: pagePositions, predictions: pagePredictions, news: pageNews, learning: pageLearning, alerts: pageAlerts, settings: pageSettings};
+const pages = {home: pageHome, market: pageMarket, positions: pagePositions, momentum: pageMomentum, predictions: pagePredictions, news: pageNews, learning: pageLearning, alerts: pageAlerts, settings: pageSettings};
 async function route() {
   if (timer) clearInterval(timer);
   const parts = (location.hash || "#/home").slice(2).split("/"), name = parts[0] || "home";
@@ -223,6 +246,14 @@ async function poll() {
     firstAlerts = false;
   } catch (e) { $("#live").textContent = "offline"; $("#live").className = "pill bad"; }
 }
-$("#q").onkeydown = e => { if (e.key == "Enter") { const v = e.target.value.trim().toUpperCase(); if (v) location.hash = "#/coin/" + (/(USDT|INR)$/.test(v) ? v : v + "USDT"); } };
-window.addEventListener("hashchange", route); window.addEventListener("resize", () => { if (location.hash.startsWith("#/coin")) route(); });
+$("#q").onkeydown = async e => {
+  if (e.key != "Enter") return;
+  const v = e.target.value.trim().toUpperCase(); if (!v) return;
+  try {
+    const all = (await api("/api/market")).rows.map(r => r.symbol);
+    const hit = [v, v + "USDT", v + "INR"].find(s => all.includes(s));
+    location.hash = hit ? "#/coin/" + hit : "#/coin/" + (/(USDT|INR)$/.test(v) ? v : v + "USDT");
+  } catch (err) { location.hash = "#/coin/" + (/(USDT|INR)$/.test(v) ? v : v + "USDT"); }
+};
+window.addEventListener("hashchange", route); $("#me").onclick = openMe; renderMe();
 route(); poll(); setInterval(poll, 5000);

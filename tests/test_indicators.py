@@ -48,3 +48,31 @@ class TestIndicators(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestChartIndicators(unittest.TestCase):
+    def setUp(self):
+        from tests.helpers import make_candles
+        cs = make_candles(120, seed=3)
+        self.ts = [c[0] for c in cs]; self.o = [c[1] for c in cs]; self.h = [c[2] for c in cs]
+        self.l = [c[3] for c in cs]; self.c = [c[4] for c in cs]; self.v = [c[5] for c in cs]
+
+    def test_ema_matches_manual(self):
+        from app.indicators import ema_series
+        e = ema_series([1, 2, 3, 4, 5, 6], 3)
+        self.assertEqual(e[:2], [None, None]); self.assertAlmostEqual(e[2], 2.0); self.assertAlmostEqual(e[3], 3.0)
+
+    def test_lengths_and_warmup(self):
+        from app.indicators import ema_series, atr_series, macd_series, boll_series, vwap_series
+        n = len(self.c)
+        self.assertEqual(len(atr_series(self.h, self.l, self.c)), n)
+        line, sig, hist = macd_series(self.c)
+        self.assertTrue(line[24] is None and line[25] is not None and sig[32] is None and sig[33] is not None)
+        up, lo = boll_series(self.c)
+        self.assertTrue(all(u > d for u, d in zip(up[19:], lo[19:])))
+        vw = vwap_series(self.ts, self.h, self.l, self.c, self.v)
+        self.assertTrue(all(min(self.l) <= x <= max(self.h) for x in vw if x))
+
+    def test_vwap_none_without_volume(self):
+        from app.indicators import vwap_series
+        self.assertEqual(vwap_series([0, 300], [2, 2], [1, 1], [1.5, 1.5], [0, 0]), [None, None])

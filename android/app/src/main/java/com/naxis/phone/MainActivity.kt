@@ -5,9 +5,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.webkit.JsPromptResult
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -17,11 +19,12 @@ import java.net.Socket
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
+    private var filePicker: ValueCallback<Array<Uri>>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         web = WebView(this)
-        web.setBackgroundColor(Color.parseColor("#0b0e14"))
+        web.setBackgroundColor(Color.parseColor("#070a12"))
         setContentView(web)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
@@ -37,6 +40,20 @@ class MainActivity : Activity() {
                     .setNegativeButton("Cancel") { _, _ -> result.cancel() }
                     .setOnCancelListener { result.cancel() }.show()
                 return true
+            }
+
+            // Lets the profile picture button open the phone's photo picker.
+            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
+                filePicker?.onReceiveValue(null)
+                filePicker = callback
+                return try {
+                    startActivityForResult(params.createIntent(), 77)
+                    true
+                } catch (e: Exception) {
+                    filePicker = null
+                    callback.onReceiveValue(null)
+                    false
+                }
             }
         }
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
@@ -55,6 +72,16 @@ class MainActivity : Activity() {
             runOnUiThread { web.loadData("<body style='background:#0b0e14;color:#f0d98a;font-family:sans-serif;padding:24px'>" +
                 "<h2>NAXIS could not start</h2><p>Close the app and open it again. If it keeps failing, send a screenshot to the developer.</p></body>", "text/html", "utf-8") }
         }.start()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == 77) {
+            filePicker?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
+            filePicker = null
+        } else {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
     }
 
     @Deprecated("Deprecated in Java")

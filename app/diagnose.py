@@ -77,3 +77,50 @@ def report(res):
         lines.append("No live candle source works from this PC/network right now. Check your internet, try a different network or "
                      "a VPN (some providers block exchange sites), then run diagnose again. Send this report to Claude if unsure.")
     return "\n".join(lines)
+
+
+def coin_report(client, symbol):
+    """Explains, step by step, why a coin does or does not have a chart and predictions."""
+    symbol = symbol.upper()
+    L = [f"Coin check: {symbol}"]
+    try:
+        raw = client.get_json(config.API + "/exchange/ticker")
+        row = next((t for t in raw if t.get("market") == symbol), None)
+        if row is None:
+            alts = [t["market"] for t in raw if t.get("market", "").startswith(symbol.replace("USDT", "").replace("INR", ""))][:6]
+            L.append("1. CoinDCX ticker: NOT FOUND. CoinDCX does not list this exact pair right now." +
+                     (f" Similar pairs: {', '.join(alts)}" if alts else ""))
+            return "\n".join(L)
+        L.append(f"1. CoinDCX ticker: found. last_price={row.get('last_price')} bid={row.get('bid')} ask={row.get('ask')} "
+                 f"volume={row.get('volume')}")
+        rows, bad = client.tickers()
+        parsed = next((r for r in rows if r["symbol"] == symbol), None)
+        L.append("2. NAXIS accepted it: " + (f"yes, price {parsed['price']:g}, volume ~{parsed['volume_quote']:,.0f}, "
+                 f"spread {((parsed['ask'] - parsed['bid']) / parsed['ask'] * 100) if parsed['ask'] > 0 else float('nan'):.2f}%" if parsed
+                 else "NO, rejected: " + "; ".join(x for x in client.last_rejected if x.startswith(symbol)) ))
+    except Exception as e:
+        L.append(f"1. CoinDCX ticker FAILED: {e}")
+        return "\n".join(L)
+    client.load_pairs()
+    L.append(f"3. CoinDCX candle pair name: {client.pair_of(symbol)}")
+    got = None
+    for feed in client.FEED_ORDER:
+        try:
+            rws = client._feed_candles(feed, symbol, "5m", 100)
+            if not rws:
+                raise RuntimeError("no usable candles")
+            age = int(time.time() - rws[-1][0])
+            ref = client.last_prices.get(symbol)
+            note = ""
+            if ref and feed != "coindcx" and abs(rws[-1][4] / ref - 1) > config.PRICE_MATCH_TOL:
+                note = f" BUT price {rws[-1][4]:g} is far from CoinDCX {ref:g}: probably a DIFFERENT coin with the same name, so NAXIS ignores it"
+            elif age > 1800:
+                note = f" BUT stale ({age // 3600}h old), ignored"
+            else:
+                got = got or feed
+            L.append(f"   [{'OK  ' if not note else 'SKIP'}] {feed}: {len(rws)} candles, newest {age}s old, volume {'yes' if any(r[5] for r in rws) else 'no'}{note}")
+        except Exception as e:
+            L.append(f"   [FAIL] {feed}: {str(e)[:100]}")
+    L.append("Result: " + (f"NAXIS uses {got} candles: full chart, indicators and predictions." if got else
+             "no exchange has usable candles for this coin, so NAXIS builds a live-price chart (no volume, no prediction)."))
+    return "\n".join(L)

@@ -50,10 +50,26 @@ class TestServer(Base):
             code, body = self.req(p + ("?symbol=BTCUSDT" if p == "/api/coin" else ""))
             self.assertEqual(code, 200, p)
 
+    def test_market_lists_every_coin(self):
+        self.conn.executemany("INSERT INTO market_latest(symbol,ts,price,volume_quote,bid,ask) VALUES(?,?,1,?,1,1)",
+                              [(f"C{i}USDT", int(time.time()), float(i)) for i in range(900)])
+        self.conn.commit()
+        code, d = self.req("/api/market")
+        self.assertEqual(d["total"], 900)
+        self.assertIn("C0USDT", [r["symbol"] for r in d["rows"]])       # the lowest-volume coin is not cut off
+
+    def test_market_returns_every_coin(self):
+        self.conn.executemany("INSERT INTO market_latest(symbol,ts,price,volume_quote) VALUES(?,?,?,?)",
+                              [(f"C{i}USDT", int(time.time()), 0.0 if i % 7 == 0 else 1.0, i) for i in range(950)])
+        self.conn.commit()
+        code, d = self.req("/api/market")
+        self.assertEqual((len(d["rows"]), d["total"]), (950, 950))
+        self.assertEqual(len(self.req("/api/market?q=C9")[1]["rows"]), 61)
+
     def test_coin_endpoint(self):
         code, d = self.req("/api/coin?symbol=BTCUSDT")
-        self.assertEqual(len(d["candles"]), 150)
-        self.assertEqual(len(d["rsi"]), 150)
+        self.assertEqual(len(d["candles"]), 200)
+        self.assertEqual(len(d["rsi"]), 200)
         self.assertIsNone(d["sma21"][0])
 
     def test_post_security(self):

@@ -18,7 +18,7 @@ All later commands are run inside `~/NAXIS`. If you open a new terminal, type `c
 ```
 python3 -m unittest discover -s tests
 ```
-Success ends with `Ran 78 tests` and `OK`.
+Success ends with `OK` (about 110 tests).
 
 ## 3. Stage 0: can this PC run the Brain?
 ```
@@ -174,3 +174,32 @@ listed there), and it checks that the price matches CoinDCX so a different coin 
 gap between buy and sell price can eat your profit on top of the 2.2% fees, so avoid coins with an orange spread.
 Honest limits: the prediction model learns from the coins in your history, so run `python3 -m app.cli backfill` and `train` again to include small
 coins. Small coins are more random and easier to manipulate, so judge the Predictions page and its accuracy record before trusting any signal.
+
+## 18. Every coin is shown
+The Market page lists every coin CoinDCX lists (about 950), including coins with no recent trade (price shown as a dash). To see why one coin has or has no chart or predictions run: `python3 -m app.cli coin QUSDT`
+
+## 19. Momentum alerts (your bot, built in)
+Open the **Momentum** page. NAXIS checks every coin about every 15 seconds and sends a phone alert when a coin matches one of your rules:
++2.5% in 1 minute, +2% in 5 minutes, +5% in 10 minutes, +8% in 15 minutes, or three 5-minute steps in a row of at least +1% each.
+You can change every number on that page. How it works:
+- There is NO cooldown and NO filter by default, as you asked: a coin that keeps rising alerts on every check (about every 15 seconds). If several rules match at once you get only the strongest. If it gets too noisy, open the Momentum page and set a cooldown (for example 15 minutes) or a minimum volume or maximum spread. 0 means off.
+- Each alert says what you would still need to gain (about 2.2%) to cover fees and TDS.
+- Every alert is saved and judged after up to 60 minutes: did it reach +4% before -2%? The Momentum page shows each rule's real win rate and average net result.
+After a restart the first 15 minutes have no price history, so the 15-minute rules start working after that. INR pairs are off by default because they duplicate the USDT ones.
+
+## 20. Charts and the new look
+Open any coin. Buttons above the chart switch indicators on and off: EMA 9/21/50, VWAP (needs volume, so not for live-price-only coins), Bollinger Bands, Volume, RSI, MACD and ATR. Your choices are remembered.
+- Two fingers apart or together, left-right: zoom the candles in or out.
+- Two fingers up-down: make the chart taller or shorter. The - and + buttons do the same.
+- One finger: drag to move through time. Tap: crosshair with the candle's numbers. Double tap or Reset: back to normal.
+- On a computer: drag, mouse wheel to zoom, hover for the crosshair.
+Up to 300 candles (25 hours) are shown; a coin opened for the first time loads about 200 (17 hours). The new app icon, coin avatars and the profile picture (tap the circle at the top right: photo, colour, name) are also in this version. After installing the new APK the home-screen icon changes.
+
+## 21. Risk warnings on momentum alerts
+NAXIS no longer hides coins that look fake. The alert is still sent, but it starts with "⚠️ RISKY" and the message says why. Reasons it checks:
+- very low trading volume (default under $20,000 a day);
+- a wide buy/sell gap (default over 2.5%);
+- a last price far from the current buy/sell prices (an old or odd trade);
+- most of the rise coming from a single price update on a thin coin (often one trade);
+- no buy/sell quotes at all.
+Change the limits, or turn the warning off, on the Momentum page. That page also compares risky and normal alerts, so you can see whether the warnings really point at coins that fail more often. (There is still an optional HIDE setting, off by default, if you ever want those coins skipped.)

@@ -11,6 +11,8 @@ HELP = """NAXIS commands (run from the NAXIS folder):
   python -m app.cli hardware            check if this PC can run the Brain
   python -m app.cli diagnose            test every live data source and say which one to use
   python -m app.cli source              show data sources;  source prices|candles coindcx|binance  to change
+  python -m app.cli coin SYMBOL         explain why a coin has (or lacks) a chart, e.g. coin QUSDT
+  python -m app.cli coin SYMBOL         show everything NAXIS knows about one coin (for example QUSDT)
   python -m app.cli backfill [N]        download real recent candles for the N most liquid coins (default 30)
   python -m app.cli news                download news once
   python -m app.cli train               train candidate models and compare them with the baseline (takes minutes)
@@ -100,6 +102,8 @@ def main(argv=None):
     elif cmd == "diagnose":
         print("Testing live connections (about 30 seconds) ...")
         print(diagnose.report(diagnose.run()))
+    elif cmd == "coin" and len(a) > 1:
+        print(diagnose.coin_report(market.Client(min_interval=0.3), a[1]))
     elif cmd == "source":
         conn = db.init_db()
         if len(a) == 3 and a[1] in ("prices", "candles") and a[2] in ("coindcx", "binance"):

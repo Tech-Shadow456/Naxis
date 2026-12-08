@@ -78,7 +78,7 @@ def reply(conn, text):
     text = text.strip()[:2000]
     conn.execute("INSERT INTO chat_messages(ts,role,content) VALUES(?,?,?)", (int(time.time()), "user", text))
     low = text.lower()
-    m = re.search(r"\b([a-z0-9]{2,10}(?:usdt|inr))\b", low)
+    m = re.search(r"\b([a-z0-9]{1,10}(?:usdt|inr))\b", low)
     if low in ("help", "?", "commands"):
         ans = HELP
     elif m and re.search(r"explain|why|predict|about|analy|check|how is", low):

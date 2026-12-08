@@ -4,7 +4,7 @@ import os
 import threading
 import time
 
-from . import backup, config, db, evaluator, learning, market, news, paper, scanner
+from . import backup, config, db, evaluator, learning, market, momentum, news, paper, scanner
 
 log = logging.getLogger("naxis")
 
@@ -33,12 +33,13 @@ class Monitor:
         self.small_cursor = 0
         self.status = {}
         self.threads = []
+        self.momentum = momentum.Detector()
 
     # ---- jobs -------------------------------------------------------------------------------
     def ticker_cycle(self, conn):
         rows, bad = self.client.tickers()
         if rows and bad / (len(rows) + bad) > 0.2:
-            db.add_issue(conn, "ticker", f"{bad} of {len(rows) + bad} rows were invalid")
+            db.add_issue(conn, "ticker", f"{bad} of {len(rows) + bad} rows were invalid, e.g. " + ", ".join(self.client.last_rejected[:5]))
         now = int(time.time())
         market.store_tickers(conn, rows, now)
         live = market.live_set(conn)
@@ -49,6 +50,11 @@ class Monitor:
             liquid = set(market.liquid_symbols(conn))
             market.store_tickers(conn, [r for r in rows if r["symbol"] in liquid], now, snapshot=True)
             db.set_setting(conn, "last_snapshot", now)
+        try:
+            self.momentum.feed(conn, rows, now)         # your bot's rules; a failure here must never stop the price job
+        except Exception as e:
+            log.warning("momentum failed: %s", e)
+            db.add_issue(conn, "momentum", e)
         paper.guard_check(conn, {r["symbol"]: r["price"] for r in rows})
 
     def pick_coins(self, conn):
@@ -121,6 +127,8 @@ class Monitor:
         conn.execute("DELETE FROM market_snapshots WHERE ts<?", (now - 30 * 86400,))
         conn.execute("DELETE FROM candles WHERE ts<?", (now - 90 * 86400,))
         conn.execute("DELETE FROM data_issues WHERE ts<?", (now - 14 * 86400,))
+        conn.execute("DELETE FROM momentum_signals WHERE ts<?", (now - 30 * 86400,))
+        conn.execute("DELETE FROM alerts WHERE kind='momentum' AND ts<?", (now - 7 * 86400,))
         conn.commit()
         if now - float(db.get_setting(conn, "last_backup", 0)) > 86400:
             backup.backup(self.db_path or config.DB_PATH)

@@ -45,6 +45,28 @@ WIN_NET = net_return(UP_PCT)
 LOSS_NET = net_return(-DOWN_PCT)
 EXPIRED_NET = net_return(0.0)
 
+# Break-even: how far a coin must still rise after you buy just to cover fees, GST and TDS (about 2.2%)
+BREAKEVEN_MOVE = (1 + BUY_COST) / (1 - SELL_COST) - 1
+
+# Momentum alerts (your bot's rules). Every value can be changed on the Momentum page.
+MOMENTUM_DEFAULTS = {
+    "on": 1,                 # 1 = alerts on, 0 = off
+    "spike_1m": 2.5,         # % gain in 1 minute
+    "gain_5m": 2.0,          # % gain in 5 minutes
+    "gain_10m": 5.0,         # % gain in 10 minutes
+    "gain_15m": 8.0,         # % gain in 15 minutes
+    "climb_step": 1.0,       # gradual climb: each of 3 steps of 5 minutes must gain at least this %
+    "cooldown_min": 0,       # 0 = no cooldown (an alert on every check while the rule matches). Set e.g. 15 to limit repeats
+    "min_volume_usdt": 0.0,  # 0 = off. Set e.g. 20000 to skip coins trading less than this per day
+    "max_spread_pct": 0.0,   # 0 = off. Set e.g. 2.5 to skip coins with a wide buy/sell gap or an old last price
+    "inr": 0,                # 1 = also alert on INR pairs (they duplicate the USDT ones)
+    "risk_on": 1,            # 1 = alerts for risky-looking coins carry a special WARNING with the reasons (the alert is still sent)
+    "risk_volume_usdt": 20000.0,  # warn when the coin trades less than this per day
+    "risk_spread_pct": 2.5,  # warn when the buy/sell gap is wider than this %
+}
+MOMENTUM_COIN_GAP_SEC = 300  # used only when the cooldown above is on: gap between two alerts for the same coin
+MOMENTUM_LOOKBACK_SEC = 20 * 60
+
 # Monitoring tiers (kept gentle for a 4 GB PC)
 TOP_N = 30
 MIN_VOLUME_USDT = 200000.0

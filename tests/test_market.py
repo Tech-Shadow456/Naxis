@@ -17,6 +17,14 @@ class TestMarket(Base):
         self.assertNotIn("BTCBTC", syms)
         self.assertEqual(bad, 2)  # JUNK (negative price) and the broken row
 
+    def test_coins_with_no_recent_trade_are_kept(self):
+        rows, bad = self.client().tickers()
+        by = {r["symbol"]: r for r in rows}
+        self.assertIn("QUSDT", by)                            # no trade, no quotes: still listed
+        self.assertEqual(by["QUSDT"]["price"], 0.0)
+        self.assertAlmostEqual(by["NOTRADEUSDT"]["price"], 1.1)   # shown at the middle of its quotes
+        self.assertEqual(bad, 2)
+
     def test_candle_validation_and_order(self):
         good = {"time": 1700000000000, "open": 10, "high": 12, "low": 9, "close": 11, "volume": 1}
         bad = {"time": 1700000300000, "open": 10, "high": 8, "low": 9, "close": 11, "volume": 1}
@@ -226,6 +234,40 @@ class TestSmallCoinFeeds(Base):
         self.conn.commit()
         self.assertEqual(market.small_symbols(self.conn), ["ABCINR"])       # higher volume pair only
         self.assertEqual(market.small_symbols(self.conn, exclude={"ABCINR"}), ["ABCUSDT"])
+
+
+class TestCoinVisibility(Base):
+    def test_coin_with_no_last_trade_is_still_listed(self):
+        def fetch(url, timeout=10):
+            return json.dumps([{"market": "QUSDT", "last_price": "0", "bid": "0.10", "ask": "0.11", "volume": "1000", "change_24_hour": "0"},
+                               {"market": "DEADUSDT", "last_price": "0", "bid": "0", "ask": "0", "volume": "0"}])
+        c = market.Client(fetch=fetch, min_interval=0)
+        rows, bad = c.tickers()
+        by = {r["symbol"]: r for r in rows}
+        self.assertEqual(set(by), {"QUSDT", "DEADUSDT"})            # every listed coin is kept, even with no trade and no quotes
+        self.assertAlmostEqual(by["QUSDT"]["price"], 0.105)
+        self.assertEqual(by["DEADUSDT"]["price"], 0.0)
+        self.assertEqual(bad, 0)
+
+    def test_one_letter_coin_symbols_work_everywhere(self):
+        from app import assistant, paper
+        self.conn.execute("INSERT INTO market_latest(symbol,ts,price,volume_quote,bid,ask) VALUES('QUSDT',?,0.1,50000,0.099,0.101)", (int(time.time()),))
+        self.conn.commit()
+        self.assertEqual(market.small_symbols(self.conn), ["QUSDT"])
+        self.assertIn("no scan data", assistant.reply(self.conn, "explain QUSDT").lower())
+        paper.open_position(self.conn, "QUSDT", 0.1, 100)
+
+    def test_coin_report_explains(self):
+        from app import diagnose
+        c = market.Client(fetch=fake_fetch_factory(), min_interval=0)
+        rep = diagnose.coin_report(c, "KCONLYUSDT")
+        self.assertIn("kucoin: 1", rep.replace("[OK  ] ", "").replace("   ", "") if False else rep) if False else None
+        self.assertIn("[OK  ] kucoin", rep)
+        self.assertIn("[FAIL] binance", rep)
+        self.assertIn("full chart", rep)
+        rep2 = diagnose.coin_report(c, "NOFEEDUSDT")
+        self.assertIn("live-price chart", rep2)
+        self.assertIn("NOT FOUND", diagnose.coin_report(c, "ZZZZUSDT"))
 
 
 if __name__ == "__main__":

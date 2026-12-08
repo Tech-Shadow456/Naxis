@@ -56,3 +56,66 @@ def label_at(c, h, l, i, horizon=None, up=None, down=None):
         if h[k] >= p * (1 + up):
             return "UP"
     return "EXPIRED"
+
+
+# ---- series versions for charts (each returns a list as long as the input, None where there is not enough data) ----
+def ema_series(c, n):
+    out, k, e = [None] * len(c), 2.0 / (n + 1), None
+    for i, x in enumerate(c):
+        if i == n - 1:
+            e = sum(c[:n]) / n
+        elif i >= n:
+            e = x * k + e * (1 - k)
+        if i >= n - 1:
+            out[i] = e
+    return out
+
+
+def vwap_series(ts, h, l, c, v):
+    """VWAP that restarts every UTC day. None where no volume has traded yet (coins without volume data)."""
+    out, day, pv, vv = [], None, 0.0, 0.0
+    for t, hi, lo, cl, vo in zip(ts, h, l, c, v):
+        if t // 86400 != day:
+            day, pv, vv = t // 86400, 0.0, 0.0
+        pv += (hi + lo + cl) / 3.0 * vo
+        vv += vo
+        out.append(pv / vv if vv > 0 else None)
+    return out
+
+
+def atr_series(h, l, c, n=14):
+    """Average True Range (Wilder). How much a candle normally moves, in price units."""
+    tr = [h[0] - l[0]] + [max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1])) for i in range(1, len(c))]
+    out = [None] * len(c)
+    if len(c) < n:
+        return out
+    a = sum(tr[:n]) / n
+    out[n - 1] = a
+    for i in range(n, len(c)):
+        a = (a * (n - 1) + tr[i]) / n
+        out[i] = a
+    return out
+
+
+def macd_series(c, fast=12, slow=26, sig=9):
+    ef, es = ema_series(c, fast), ema_series(c, slow)
+    line = [None if a is None or b is None else a - b for a, b in zip(ef, es)]
+    first = next((i for i, x in enumerate(line) if x is not None), None)
+    signal, hist = [None] * len(c), [None] * len(c)
+    if first is not None:
+        part = ema_series(line[first:], sig)
+        for j, x in enumerate(part):
+            signal[first + j] = x
+            if x is not None:
+                hist[first + j] = line[first + j] - x
+    return line, signal, hist
+
+
+def boll_series(c, n=20, k=2.0):
+    up, lo = [None] * len(c), [None] * len(c)
+    for i in range(n - 1, len(c)):
+        w = c[i - n + 1:i + 1]
+        m = sum(w) / n
+        sd = math.sqrt(sum((x - m) ** 2 for x in w) / n)
+        up[i], lo[i] = m + k * sd, m - k * sd
+    return up, lo
