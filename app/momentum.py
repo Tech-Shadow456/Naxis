@@ -53,6 +53,7 @@ def fmt_price(p):
 class Detector:
     def __init__(self):
         self.hist = {}          # symbol -> deque of (timestamp, price)
+        self.ob_cache = {}      # symbol -> share of buyers in the order book (0..1), refreshed by the scanner
         self.sent = {}          # (symbol, rule) -> time of last alert; (symbol, None) -> last alert of any rule
 
     # ---- history -------------------------------------------------------------------------
@@ -68,6 +69,23 @@ class Detector:
                 h.append((now, p))
             while h and h[0][0] < now - config.MOMENTUM_LOOKBACK_SEC:
                 h.popleft()
+
+    def gains(self, sym, now=None):
+        """Percent moves over the last 5, 10 and 15 minutes (None where the history has a gap). Used by the flow prediction."""
+        h = self.hist.get(sym)
+        if not h:
+            return None
+        try:
+            hh = deque(h)
+        except RuntimeError:
+            return None
+        now = int(now or h[-1][0])
+        price = hh[-1][1]
+        out = {}
+        for k, sec in (("g5", 300), ("g10", 600), ("g15", 900)):
+            p0 = price_ago(hh, now, sec)
+            out[k] = pct(price, p0) if p0 else None
+        return out
 
     # ---- cooldown (one place that both checks and remembers) ---------------------------------
     def last_sent(self, conn, symbol, rule=None):
@@ -141,6 +159,9 @@ class Detector:
                 out.append(f"wide buy/sell gap of {sp:.1f}%: you could lose that much just entering and leaving")
             if price < bid * 0.99 or price > ask * 1.01:
                 out.append("the last trade price is far from the current buy/sell prices, so the rise may be an old or odd trade")
+        sc = self.ob_cache.get(sym)
+        if sc is not None and sc <= 0.30:
+            out.append(f"sellers dominate the order book (only {sc * 100:.0f}% of waiting orders are buyers)")
         h = self.hist.get(sym)
         if h and len(h) >= 2 and vol < cfg["risk_volume_usdt"] * 10 and m["gain"] > 0:
             prev = h[-2][1]
@@ -192,11 +213,14 @@ class Detector:
         if risks:
             title = "⚠️ RISKY " + title
             warn = "⚠️ RISK WARNING, this coin may be fake or hard to trade: " + "; ".join(risks) + ". "
-        msg = (f"{warn}{RULE_NAMES[m['rule']]}. Price {fmt_price(price)}. Volume about ${vol:,.0f} a day{spread_txt}. "
+        ob = self.ob_cache.get(sym)
+        ob_txt = f" Order book: buyers {ob * 100:.0f}% / sellers {100 - ob * 100:.0f}%." if ob is not None else ""
+        msg = (f"{warn}{RULE_NAMES[m['rule']]}.{ob_txt} Price {fmt_price(price)}. Volume about ${vol:,.0f} a day{spread_txt}. "
                f"It has already moved: to profit you need about another +{config.BREAKEVEN_MOVE * 100:.1f}% just to cover fees and TDS. "
                f"NAXIS will check later whether it reached +4% before -2%. Not advice.")
         level = "high" if risks or m["ratio"] >= 2 or m["rule"] in ("m10", "m15") else "medium"
-        aid = db.add_alert(conn, level, "momentum", sym, title, msg, ref=f"mom:{m['rule']}:{sym}:{now}")
+        muted = not settings(conn)["notify"]     # muted: saved and judged, but already marked read (no pop-up, no phone notification)
+        aid = db.add_alert(conn, level, "momentum", sym, title, msg, ref=f"mom:{m['rule']}:{sym}:{now}", acked=1 if muted else 0)
         if aid is None:
             return None
         self.sent[(sym, m["rule"])] = now

@@ -78,9 +78,16 @@ class NaxisService : Service() {
                 val c = URL("http://127.0.0.1:8000/api/alerts?unacked=1").openConnection() as HttpURLConnection
                 c.connectTimeout = 3000; c.readTimeout = 5000
                 val rows = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).getJSONArray("rows")
+                val fresh = ArrayList<JSONObject>()
                 for (i in rows.length() - 1 downTo 0) {
                     val a = rows.getJSONObject(i)
-                    if (seen.add(a.getLong("id")) && !first) notifyAlert(a.getLong("id").toInt(), a.getString("title"), a.getString("message"))
+                    if (seen.add(a.getLong("id")) && !first) fresh.add(a)
+                }
+                if (fresh.size > 3) {
+                    // Many alerts at once (for example a market-wide pump): one summary instead of a wall of notifications.
+                    notifyAlert(998, "${fresh.size} new NAXIS alerts", "Latest: " + fresh[fresh.size - 1].getString("title") + ". Open NAXIS to see them all.")
+                } else {
+                    for (a in fresh) notifyAlert(a.getLong("id").toInt(), a.getString("title"), a.getString("message"))
                 }
                 first = false
             } catch (e: Exception) { /* server not ready yet; try again */ }

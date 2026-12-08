@@ -91,12 +91,13 @@ def set_setting(conn, key, value):
     conn.commit()
 
 
-def add_alert(conn, level, kind, symbol, title, message, ref=None):
-    """Adds an alert. Returns its id, or None if an alert with the same `ref` already exists."""
+def add_alert(conn, level, kind, symbol, title, message, ref=None, acked=0):
+    """Adds an alert. Returns its id, or None if an alert with the same `ref` already exists.
+    acked=1 saves it as already read: it stays in the Alerts list but makes no pop-up and no phone notification."""
     try:
         cur = conn.execute(
-            "INSERT INTO alerts(ts,level,kind,symbol,title,message,ref) VALUES(?,?,?,?,?,?,?)",
-            (int(time.time()), level, kind, symbol, title, message, ref))
+            "INSERT INTO alerts(ts,level,kind,symbol,title,message,ref,acked) VALUES(?,?,?,?,?,?,?,?)",
+            (int(time.time()), level, kind, symbol, title, message, ref, 1 if acked else 0))
         conn.commit()
         return cur.lastrowid
     except sqlite3.IntegrityError:

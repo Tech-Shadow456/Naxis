@@ -372,6 +372,20 @@ class Client:
             return self._binance_orderbook(symbol)
         return self._coindcx_orderbook(symbol)
 
+    def book_for(self, symbol, feed=None, depth=25):
+        """The whole order book (not only a ratio): {"bids": [[price, qty]...], "asks": [[price, qty]...]}, best price first."""
+        from .orderbook import normalize
+        feed = feed or self.symbol_feed.get(symbol) or self.candle_source
+        if feed == "kucoin":
+            d = self._kucoin_get("/api/v1/market/orderbook/level2_20", {"symbol": self._kucoin_symbol(symbol)})
+        elif feed == "mexc":
+            d = self._mexc_get("/api/v3/depth", {"symbol": self._binance_symbol(symbol), "limit": 50})
+        elif feed == "binance":
+            d = self._binance_get("/api/v3/depth", {"symbol": self._binance_symbol(symbol), "limit": 50})
+        else:
+            d = self.get_json(config.PUB + "/market_data/orderbook", {"pair": self.pair_of(symbol)})
+        return normalize(d["bids"], d["asks"], depth)
+
     def orderbook_ratio(self, symbol, depth=10):
         return self._binance_orderbook(symbol, depth) if self.candle_source == "binance" \
             else self._coindcx_orderbook(symbol, depth)

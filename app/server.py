@@ -7,7 +7,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import assistant, backup, brain, config, db, evaluator, learning, market, momentum, news, paper, scanner
+from . import assistant, backup, brain, config, db, evaluator, learning, market, momentum, news, orderbook, paper, scanner
 from .indicators import rsi as rsi_fn, sma, ema_series, vwap_series, atr_series, macd_series, boll_series
 
 
@@ -43,12 +43,49 @@ def api_health(conn, qs, app):
             "train": app.train, "time": int(time.time())}
 
 
+def spark_of(det, sym):
+    h = det.hist.get(sym)
+    if not h or len(h) < 4:
+        return None
+    try:
+        pts = [p for _, p in list(h)]
+    except RuntimeError:                       # the price thread changed it while we copied: skip this coin this time
+        return None
+    return pts[::-1][::4][::-1][-21:]
+
+
+def api_orderbook(conn, qs, app):
+    sym = (qs.get("symbol", [""])[0]).upper()
+    mon = app.monitor
+    if not mon or not mon.client or not sym:
+        return {"error": "The order book needs NAXIS running with a live connection."}
+    cache = app.__dict__.setdefault("book_cache", {})
+    hit = cache.get(sym)
+    if hit and time.time() - hit[0] < 3:
+        return hit[1]
+    try:
+        book = mon.client.book_for(sym)
+    except Exception as e:
+        return {"error": f"No exchange order book is available for {sym} right now ({str(e)[:80]})."}
+    an = orderbook.analyze(book, market.inr_rate(conn) if sym.endswith("INR") else 1.0)
+    an["symbol"], an["feed"], an["ts"] = sym, mon.client.symbol_feed.get(sym) or mon.client.candle_source, int(time.time())
+    cache[sym] = (time.time(), an)
+    return an
+
+
 def api_market(conn, qs, app):
     q = (qs.get("q", [""])[0] or "").upper()
     rows = conn.execute(
         "SELECT m.symbol,m.price,m.change_24h,m.volume_quote,m.bid,m.ask,s.score,s.trend,s.rsi,s.ret_1h,s.p_up,s.p_down,"
         "s.ob_ratio FROM market_latest m LEFT JOIN scores s ON s.symbol=m.symbol ORDER BY m.volume_quote DESC").fetchall()
-    out = [dict(r) for r in rows if q in r["symbol"]]
+    det = getattr(getattr(app, "monitor", None), "momentum", None)
+    out = []
+    for r in rows:
+        if q not in r["symbol"]:
+            continue
+        d = dict(r)
+        d["spark"] = spark_of(det, r["symbol"]) if det else None      # last ~20 minutes of price, free from the momentum watcher
+        out.append(d)
     return {"rows": out, "total": len(out)}          # every coin: low-volume coins must never be cut off
 
 
@@ -128,7 +165,7 @@ def api_predictions(conn, qs, app):
 
 def api_accuracy(conn, qs, app):
     return {"model": evaluator.accuracy_report(conn, "model"), "baseline": evaluator.accuracy_report(conn, "baseline"),
-            "brain": evaluator.accuracy_report(conn, "brain"),
+            "brain": evaluator.accuracy_report(conn, "brain"), "flow": evaluator.accuracy_report(conn, "flow"),
             "breakeven": {"win": config.WIN_NET, "loss": config.LOSS_NET, "expired": config.EXPIRED_NET}}
 
 
@@ -168,7 +205,16 @@ def api_home(conn, qs, app):
     liquid = conn.execute("SELECT symbol,price,change_24h FROM market_latest WHERE volume_quote>1000000 "
                           "ORDER BY change_24h DESC").fetchall()
     pv = [p for p in paper.positions_view(conn) if p["status"] == "open"]
-    return {"gainers": [dict(r) for r in liquid[:5]], "losers": [dict(r) for r in liquid[::-1][:5]],
+    now = int(time.time())
+    ch = [r[0] for r in conn.execute("SELECT change_24h FROM market_latest WHERE price>0 AND change_24h IS NOT NULL")]
+    pulse = {"up": sum(c > 0.05 for c in ch), "down": sum(c < -0.05 for c in ch), "flat": sum(-0.05 <= c <= 0.05 for c in ch),
+             "usdt_volume": conn.execute("SELECT COALESCE(SUM(volume_quote),0) FROM market_latest WHERE symbol LIKE '%USDT'").fetchone()[0],
+             "momentum_1h": conn.execute("SELECT COUNT(*) FROM momentum_signals WHERE ts>?", (now - 3600,)).fetchone()[0],
+             "risky_1h": conn.execute("SELECT COUNT(*) FROM momentum_signals WHERE ts>? AND risky=1", (now - 3600,)).fetchone()[0]}
+    heat = [dict(r) for r in conn.execute("SELECT symbol,change_24h FROM market_latest WHERE symbol LIKE '%USDT' AND price>0 "
+                                          "ORDER BY volume_quote DESC LIMIT 40")]
+    recent = [dict(r) for r in conn.execute("SELECT ts,symbol,rule,gain,risky,outcome FROM momentum_signals ORDER BY id DESC LIMIT 8")]
+    return {"pulse": pulse, "heat": heat, "momentum_recent": recent, "gainers": [dict(r) for r in liquid[:5]], "losers": [dict(r) for r in liquid[::-1][:5]],
             "positions": pv, "pnl_total": sum(p["pnl"] for p in pv),
             "alerts": api_alerts(conn, {"unacked": ["1"]}, app)["rows"][:5], "news": news.latest_news(conn, 6),
             "accuracy": api_accuracy(conn, qs, app)["model"], "coins": conn.execute("SELECT COUNT(*) FROM market_latest").fetchone()[0]}
@@ -177,7 +223,7 @@ def api_home(conn, qs, app):
 GET = {"/api/health": api_health, "/api/market": api_market, "/api/coin": api_coin, "/api/positions": api_positions,
        "/api/predictions": api_predictions, "/api/accuracy": api_accuracy, "/api/news": api_news,
        "/api/alerts": api_alerts, "/api/learning": api_learning, "/api/settings": api_settings,
-       "/api/chat": api_chat, "/api/home": api_home, "/api/momentum": api_momentum}
+       "/api/chat": api_chat, "/api/home": api_home, "/api/momentum": api_momentum, "/api/orderbook": api_orderbook}
 
 
 # ---------------------------------------------------------------- POST handlers
@@ -275,7 +321,7 @@ def post_settings(conn, body, app):
     return {"ok": True}
 
 
-MOM_LIMITS = {"on": (0, 1), "spike_1m": (0.1, 50), "gain_5m": (0.1, 100), "gain_10m": (0.1, 100), "gain_15m": (0.1, 100),
+MOM_LIMITS = {"on": (0, 1), "notify": (0, 1), "spike_1m": (0.1, 50), "gain_5m": (0.1, 100), "gain_10m": (0.1, 100), "gain_15m": (0.1, 100),
               "climb_step": (0.1, 50), "cooldown_min": (0, 240), "min_volume_usdt": (0, 1e9), "max_spread_pct": (0, 20), "inr": (0, 1),
               "risk_on": (0, 1), "risk_volume_usdt": (0, 1e9), "risk_spread_pct": (0.1, 20)}
 

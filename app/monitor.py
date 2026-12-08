@@ -4,7 +4,7 @@ import os
 import threading
 import time
 
-from . import backup, config, db, evaluator, learning, market, momentum, news, paper, scanner
+from . import backup, config, db, evaluator, flow, learning, market, momentum, news, paper, orderbook, scanner
 
 log = logging.getLogger("naxis")
 
@@ -75,7 +75,7 @@ class Monitor:
         for sym in self.pick_coins(conn):
             if self.stop.is_set():
                 break
-            ob = None
+            ob, an = None, None
             if time.time() - self.no_feed.get(sym, 0) >= 1800:    # coins no exchange has: retry only every 30 minutes
                 try:
                     have = conn.execute("SELECT COUNT(*) FROM candles WHERE symbol=? AND interval='5m'", (sym,)).fetchone()[0]
@@ -83,9 +83,16 @@ class Monitor:
                     market.store_candles(conn, sym, rows)
                     market.remove_live(conn, sym)
                     try:
-                        ob = self.client.orderbook_for(sym, feed)
+                        book = self.client.book_for(sym, feed)               # one call gives the ratio AND the full analysis
+                        ob = orderbook.top_ratio(book)
+                        an = orderbook.analyze(book, market.inr_rate(conn) if sym.endswith("INR") else 1.0)
                     except Exception:
-                        ob = None
+                        try:
+                            ob = self.client.orderbook_for(sym, feed)
+                        except Exception:
+                            ob = None
+                    if ob is not None:
+                        self.momentum.ob_cache[sym] = ob
                 except Exception as e:
                     self.no_feed[sym] = time.time()
                     market.add_live(conn, sym)                    # NAXIS will build this coin's chart from live prices
@@ -93,9 +100,9 @@ class Monitor:
             extra = [news.news_score(conn, sym)] if meta.get("use_news") else None
             res = scanner.analyze_symbol(conn, sym, ob, model, mid, extra=extra)
             if res and model and res["probs"]:
-                self.maybe_predict(conn, res, meta, mid, ob, extra)
+                self.maybe_predict(conn, res, meta, mid, ob, extra, an)
 
-    def maybe_predict(self, conn, res, meta, mid, ob, extra):
+    def maybe_predict(self, conn, res, meta, mid, ob, extra, an=None):
         row = conn.execute("SELECT MAX(ts) FROM predictions WHERE symbol=? AND source='model'", (res["symbol"],)).fetchone()
         if time.time() - (row[0] or 0) < config.PRED_EVERY_SEC:
             return
@@ -104,6 +111,12 @@ class Monitor:
         why = scanner.reasons(res["features"], ob, (extra or [0.0])[0])
         scanner.record_prediction(conn, res, "model", mid, res["probs"], why)
         scanner.record_prediction(conn, res, "baseline", mid, predict(meta["baseline"], f), ["baseline: past average rates only"])
+        if an and an.get("ok"):
+            try:                                   # model + order book + momentum, judged separately so you can see if it adds skill
+                fprobs, fnotes = flow.adjust(res["probs"], an, self.momentum.gains(res["symbol"]))
+                scanner.record_prediction(conn, res, "flow", mid, fprobs, why + ["flow: " + (", ".join(fnotes) or "order book neutral")])
+            except Exception as e:
+                db.add_issue(conn, "flow", e)
         thr = meta.get("alert_p_up")
         if thr is not None and res["probs"][0] >= thr:
             live = conn.execute("SELECT price FROM market_latest WHERE symbol=?", (res["symbol"],)).fetchone()

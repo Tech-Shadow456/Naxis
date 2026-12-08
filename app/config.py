@@ -50,7 +50,8 @@ BREAKEVEN_MOVE = (1 + BUY_COST) / (1 - SELL_COST) - 1
 
 # Momentum alerts (your bot's rules). Every value can be changed on the Momentum page.
 MOMENTUM_DEFAULTS = {
-    "on": 1,                 # 1 = alerts on, 0 = off
+    "on": 1,                 # 1 = momentum detection on, 0 = off
+    "notify": 1,             # 1 = momentum alerts make pop-ups and phone notifications, 0 = MUTED (still saved and judged, silently)
     "spike_1m": 2.5,         # % gain in 1 minute
     "gain_5m": 2.0,          # % gain in 5 minutes
     "gain_10m": 5.0,         # % gain in 10 minutes

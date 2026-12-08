@@ -18,7 +18,7 @@ All later commands are run inside `~/NAXIS`. If you open a new terminal, type `c
 ```
 python3 -m unittest discover -s tests
 ```
-Success ends with `OK` (about 110 tests).
+Success ends with `OK` (about 130 tests).
 
 ## 3. Stage 0: can this PC run the Brain?
 ```
@@ -203,3 +203,23 @@ NAXIS no longer hides coins that look fake. The alert is still sent, but it star
 - most of the rise coming from a single price update on a thin coin (often one trade);
 - no buy/sell quotes at all.
 Change the limits, or turn the warning off, on the Momentum page. That page also compares risky and normal alerts, so you can see whether the warnings really point at coins that fail more often. (There is still an optional HIDE setting, off by default, if you ever want those coins skipped.)
+
+## 22. Mute button and compact pop-ups
+- On the Momentum page the top card has a **Mute** button. Muted means: no pop-ups and no phone notifications for momentum alerts. They are still detected, saved and judged, and they stay in the Alerts list, already marked as read. Press **Turn on** there to get notified again. Other alerts (stop-loss, news) are not affected.
+- Every momentum pop-up also has a **Mute momentum alerts** button, so you can stop the flood at the moment it annoys you.
+- Pop-ups are small and sit at the top. At most 3 show at once, they disappear after 7 seconds, and if many alerts arrive together you get one summary pop-up. Phone notifications do the same: more than 3 new alerts in one check become one summary notification.
+
+## 22. Pop-ups, mute and sliding
+- In-app pop-ups are small now: at most 3 on screen, and if many alerts arrive at once you get one summary pop-up instead of a wall of cards. Slide a pop-up left or right to dismiss it, or tap it.
+- Every momentum pop-up has a "Mute momentum alerts" button. The Momentum page has a big Mute / Turn on bar at the top. While muted, momentum alerts are still detected, saved and judged (see the Momentum page and the Alerts list), but they make no pop-up, no beep and no phone notification. Other alerts (stop-loss, news) are not affected.
+- On the phone, more than 3 new alerts in one check become a single summary notification. Phone notifications can be swiped away as usual.
+
+## 23. Order book, flow predictions and the new dashboard
+**Order book (coin page).** Under the chart you see who is buying and who is selling right now:
+- **Buyers** (waiting to buy) and **Sellers** (waiting to sell) as two lists, each with price, quantity (in coins) and total value, with a bar showing size. Switch between "Best price first" and "Largest quantity first", and show 12 or 25 levels. Big orders ("walls") are marked 🧱.
+- A **depth chart**, a **buy/sell pressure meter**, the spread, how much money waits within 1% of the price, how thin or deep the book is, and what a $100, $1,000 or $5,000 trade would cost in slippage.
+- Plain-English notes under "What this means". It refreshes every 4 seconds. Works for CoinDCX, Binance, MEXC and KuCoin coins.
+
+**Flow prediction.** NAXIS now saves a second prediction next to the model's, called **flow**: the model's probability nudged by the order book (buyers vs sellers, walls, spread, thin book) and by momentum (rising with buyers backing it = up a little; rising while sellers stack up, or already up 8% in 15 minutes = down a little). The nudge is small and bounded. Both are judged by the same +4% before -2% test, and the Predictions page shows them side by side, so you will see with real results whether the order book and momentum add anything. Momentum alerts also show the order-book split and warn when sellers dominate it.
+
+**Dashboard.** Home has market breadth, 24h volume, momentum counts, a heatmap of the top 40 coins and a live momentum feed. Market has a 20-minute sparkline and a buyers-vs-sellers bar for every coin. Coin pages have a row of key numbers (volume, spread, RSI, candle size, trend, buyers in book).

@@ -267,7 +267,10 @@ class TestMisc(Base):
         learning.approve(self.conn, mid)
         m.tier2_cycle(self.conn)
         srcs = {r[0] for r in self.conn.execute("SELECT DISTINCT source FROM predictions")}
-        self.assertEqual(srcs, {"model", "baseline"})
+        self.assertEqual(srcs, {"model", "baseline", "flow"})          # flow = model + order book + momentum, judged separately
+        fl = self.conn.execute("SELECT reasons,p_up,p_down,p_expired FROM predictions WHERE source='flow' LIMIT 1").fetchone()
+        self.assertIn("flow:", fl["reasons"])
+        self.assertAlmostEqual(fl["p_up"] + fl["p_down"] + fl["p_expired"], 1.0)
         sc = self.conn.execute("SELECT p_up,p_down,p_expired FROM scores WHERE symbol='BTCUSDT'").fetchone()
         self.assertAlmostEqual(sum(sc), 1.0)
 

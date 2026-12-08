@@ -14,14 +14,48 @@ async function api(path, body) {
   if (!r.ok) throw new Error(j.error || r.status);
   return j;
 }
-function toast(title, msg, level) {
+function toast(title, msg, level, kind) {
+  const box = $("#toasts"); while (box.children.length >= 3) box.firstChild.remove();      // never more than 3 on screen
   const d = document.createElement("div"); d.className = "toast " + (level || "");
-  d.innerHTML = "<b>" + esc(title) + "</b><div class='muted'>" + esc(msg || "") + "</div>";
-  $("#toasts").appendChild(d); setTimeout(() => d.remove(), 12000);
+  d.innerHTML = "<b>" + esc(title) + "</b><div class='tmsg'>" + esc(msg || "") + "</div>" +
+    (kind == "momentum" ? "<div class='tact'><button class='ghost' data-mute>🔕 Mute momentum alerts</button></div>" : "");
+  const swiped = swipeable(d);
+  d.onclick = e => { if (swiped()) return; if (e.target.closest("[data-mute]")) { muteMomentum(true); } d.remove(); };
+  box.appendChild(d); setTimeout(() => d.remove(), 7000);
+}
+// Slide a pop-up left or right to dismiss it (finger or mouse). Returns a function telling whether the last gesture was a slide.
+function swipeable(d) {
+  let x0 = null, dx = 0, moved = false;
+  d.style.touchAction = "pan-y";
+  d.addEventListener("pointerdown", e => { x0 = e.clientX; dx = 0; moved = false; d.style.transition = "none"; });
+  d.addEventListener("pointermove", e => {
+    if (x0 == null) return; dx = e.clientX - x0;
+    if (Math.abs(dx) > 6) { moved = true; try { d.setPointerCapture(e.pointerId); } catch (_) { /* not supported: still works */ } }
+    if (moved) { d.style.transform = `translateX(${dx}px)`; d.style.opacity = Math.max(.2, 1 - Math.abs(dx) / 220); }
+  });
+  const end = () => {
+    if (x0 == null) return; x0 = null; d.style.transition = "transform .18s, opacity .18s";
+    if (Math.abs(dx) > 70) { d.style.transform = `translateX(${dx > 0 ? 420 : -420}px)`; d.style.opacity = 0; setTimeout(() => d.remove(), 180); }
+    else { d.style.transform = ""; d.style.opacity = ""; }
+  };
+  d.addEventListener("pointerup", end); d.addEventListener("pointercancel", end);
+  return () => moved;
+}
+async function muteMomentum(mute) {
+  try { await api("/api/momentum/settings", {notify: mute ? 0 : 1}); toast(mute ? "Momentum alerts muted" : "Momentum alerts on", mute ? "No more pop-ups or phone notifications for momentum. They are still saved on the Momentum page. Turn them back on there." : "You will be notified again.", ""); if (location.hash.startsWith("#/momentum")) route(); }
+  catch (e) { toast("Could not change", e.message); }
 }
 function beep() { try { const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain(); o.connect(g); g.connect(a.destination); o.frequency.value = 880; g.gain.value = .15; o.start(); o.stop(a.currentTime + .25); } catch (e) {} }
 function setTimer(fn, ms) { if (timer) clearInterval(timer); timer = setInterval(() => fn().catch(e => console.log(e)), ms); }
 
+const compact = v => v == null ? "–" : Math.abs(v) >= 1e9 ? (v / 1e9).toFixed(2) + "B" : Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(2) + "M" : Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(1) + "k" : Number(v).toFixed(0);
+const heatColor = c => c == null ? "rgba(125,139,171,.15)" : c >= 0 ? `rgba(46,229,157,${(.10 + Math.min(Math.abs(c) / 8, 1) * .55).toFixed(2)})` : `rgba(255,84,112,${(.10 + Math.min(Math.abs(c) / 8, 1) * .55).toFixed(2)})`;
+function spark(a, w = 72, h = 24) {
+  if (!a || a.length < 3) return `<span class="muted">–</span>`;
+  const mn = Math.min(...a), mx = Math.max(...a), r = mx - mn || mx * 1e-6 || 1, up = a[a.length - 1] >= a[0];
+  const pts = a.map((v, i) => (i / (a.length - 1) * (w - 2) + 1).toFixed(1) + "," + (h - 2 - (v - mn) / r * (h - 4)).toFixed(1)).join(" ");
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline fill="none" stroke="${up ? "#2ee59d" : "#ff5470"}" stroke-width="1.6" stroke-linejoin="round" points="${pts}"/></svg>`;
+}
 // ------------------------------------------------------------------ avatars and profile picture
 function avatar(sym, size = 26) {
   const base = String(sym || "?").replace(/(USDT|INR)$/, "") || "?";
@@ -59,9 +93,11 @@ function openMe() {
 // ------------------------------------------------------------------ pages
 async function pageHome() {
   $("#view").innerHTML = `<h1>Welcome back${getMe().name ? ", " + esc(getMe().name) : ""}</h1><div class="sub">Live market overview, your positions and your assistant.</div><div class="strip" id="strip"></div>
+  <div class="pulse" id="pulse"></div>
+  <div class="card heatcard"><h2>Market heatmap: top 40 USDT coins by volume (24h change)</h2><div class="heat" id="heat"></div></div>
   <div class="grid two"><div><div class="card" style="margin-bottom:14px"><h2>Assistant</h2><div class="chat" id="chat"></div>
   <div class="row"><input id="ci" style="flex:1" placeholder="Ask: top, positions, accuracy, news, explain SOLUSDT, help"><button id="cs">Send</button></div></div>
-  <div class="grid" id="cards"></div></div><div><div class="card" style="margin-bottom:14px"><h2>Breaking news</h2><div id="hnews"></div></div><div class="card"><h2>Alerts</h2><div id="halerts"></div></div></div></div>`;
+  <div class="grid" id="cards"></div></div><div><div class="card" style="margin-bottom:14px"><h2>Momentum feed</h2><div id="hmom"></div></div><div class="card" style="margin-bottom:14px"><h2>Breaking news</h2><div id="hnews"></div></div><div class="card"><h2>Alerts</h2><div id="halerts"></div></div></div></div>`;
   async function loadChat() { const c = await api("/api/chat"); $("#chat").innerHTML = c.rows.map(m => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("") || "<div class='muted'>Say hello, or type help.</div>"; $("#chat").scrollTop = 1e9; }
   async function send() { const t = $("#ci").value.trim(); if (!t) return; $("#ci").value = ""; $("#chat").insertAdjacentHTML("beforeend", `<div class="msg user">${esc(t)}</div><div class="msg assistant muted">thinking...</div>`); $("#chat").scrollTop = 1e9; try { await api("/api/chat", {text: t}); } catch (e) { toast("Chat error", e.message); } loadChat(); }
   $("#cs").onclick = send; $("#ci").onkeydown = e => { if (e.key === "Enter") send(); };
@@ -70,6 +106,13 @@ async function pageHome() {
     const h = await api("/api/home");
     const mv = l => l.map(r => `<tr class="click" onclick="location.hash='#/coin/${r.symbol}'"><td>${coinCell(r.symbol)}</td><td>${num(r.price, 6)}</td><td class="${cls(r.change_24h)}">${pct(r.change_24h, 1)}</td></tr>`).join("");
     $("#strip").innerHTML = h.gainers.slice(0, 8).map(r => `<a class="chipc" href="#/coin/${r.symbol}">${avatar(r.symbol, 22)}<span>${esc(r.symbol.replace(/(USDT|INR)$/, ""))}</span><b class="${cls(r.change_24h)}">${pct(r.change_24h, 1)}</b></a>`).join("");
+    const pl = h.pulse, tot = pl.up + pl.down + pl.flat || 1;
+    $("#pulse").innerHTML = `<div class="tile"><span>Market breadth</span><b>${pl.up} up · ${pl.down} down</b><div class="split"><i class="g" style="width:${pl.up / tot * 100}%"></i><i class="r" style="width:${pl.down / tot * 100}%"></i></div></div>
+      <div class="tile"><span>24h USDT volume</span><b>$${compact(pl.usdt_volume)}</b><small>${h.coins} coins watched</small></div>
+      <div class="tile"><span>Momentum alerts (1h)</span><b>${pl.momentum_1h}</b><small>${pl.risky_1h} flagged risky</small></div>
+      <div class="tile"><span>Open P&amp;L</span><b class="${cls(h.pnl_total)}">${num(h.pnl_total)}</b><small>${h.positions.length} open positions</small></div>`;
+    $("#heat").innerHTML = h.heat.map(r => `<a class="ht" href="#/coin/${r.symbol}" style="background:${heatColor(r.change_24h)}"><b>${esc(r.symbol.replace(/(USDT|INR)$/, ""))}</b><span class="${cls(r.change_24h)}">${pct(r.change_24h, 1)}</span></a>`).join("") || "<span class='muted'>Waiting for market data...</span>";
+    $("#hmom").innerHTML = h.momentum_recent.map(r => `<a class="mrow" href="#/coin/${r.symbol}">${avatar(r.symbol, 24)}<b>${esc(r.symbol.replace(/(USDT|INR)$/, ""))}</b><span class="up">+${num(r.gain, 1)}%</span><span class="muted">${esc(RULE_LABEL[r.rule] || r.rule)}</span>${r.risky ? '<span class="tag warn">⚠️ risky</span>' : ""}<span class="muted mr-end">${ago(r.ts)}</span><span class="${r.outcome == "UP" ? "up" : r.outcome == "DOWN" ? "down" : "muted"}">${r.outcome || "…"}</span></a>`).join("") || "<div class='muted'>No momentum alerts yet.</div>";
     const a = h.accuracy;
     $("#cards").innerHTML = `<div class="card"><h2>Market</h2><div class="big">${h.coins}</div><div class="muted">coins monitored</div></div>
     <div class="card"><h2>Open positions</h2><div class="big ${cls(h.pnl_total)}">${num(h.pnl_total)}</div><div class="muted">${h.positions.length} open, net of all costs</div></div>
@@ -84,11 +127,11 @@ async function pageHome() {
 async function pageMarket() {
   $("#view").innerHTML = `<h1>Market</h1><div class="sub">Every USDT and INR coin on CoinDCX. Click a row for the live chart. Click a heading to sort. Spread is the gap between buy and sell price: a wide spread (orange) eats your profit on top of the 2.2% fees.</div>
   <div class="card"><div class="row" style="margin-bottom:10px"><input id="mf" placeholder="Filter, e.g. BTC"><span class="muted" id="mc"></span></div><div class="tablewrap"><table><thead><tr>
-  ${[["symbol", "Coin"], ["price", "Price"], ["change_24h", "24h %"], ["spread", "Spread"], ["trend", "Trend"], ["score", "Score"], ["p_up", "P(up)"], ["rsi", "RSI"], ["volume_quote", "Volume"]].map(([k, t]) => `<th data-k="${k}">${t}</th>`).join("")}
+  ${[["symbol", "Coin"], ["price", "Price"], ["change_24h", "24h %"], [null, "20 min"], ["ob_ratio", "Buyers vs sellers"], ["spread", "Spread"], ["trend", "Trend"], ["score", "Score"], ["p_up", "P(up)"], ["rsi", "RSI"], ["volume_quote", "Volume"]].map(([k, t]) => k ? `<th data-k="${k}">${t}</th>` : `<th>${t}</th>`).join("")}
   </tr></thead><tbody id="mt"></tbody></table></div></div>`;
   let rows = [], limit = 300;
   const show = () => { const f = $("#mf").value.toUpperCase(); let r = rows.filter(x => x.symbol.includes(f)); r.sort((a, b) => ((a[sortKey] ?? -1e18) > (b[sortKey] ?? -1e18) ? 1 : -1) * sortDir || 0);
-    $("#mc").innerHTML = (r.length > limit ? limit + " of " + r.length + " coins shown. " : r.length + " coins. ") + (r.length > limit ? '<a href="#" id="ma">Show all</a>' : ""); if ($("#ma")) $("#ma").onclick = e => { e.preventDefault(); limit = 1e6; show(); }; $("#mt").innerHTML = r.slice(0, limit).map(x => `<tr class="click" onclick="location.hash='#/coin/${x.symbol}'"><td>${coinCell(x.symbol)}</td><td>${x.price > 0 ? num(x.price, 8) : "–"}</td><td class="${cls(x.change_24h)}">${pct(x.change_24h, 1)}</td><td class="${x.spread > 1 ? "warn" : "muted"}">${x.spread == null ? "–" : x.spread.toFixed(2) + "%"}</td><td class="${x.trend == "UP" ? "up" : x.trend == "DOWN" ? "down" : "muted"}">${x.trend || "–"}</td><td>${x.score == null ? "–" : Math.round(x.score)}</td><td>${x.p_up == null ? "–" : Math.round(x.p_up * 100) + "%"}</td><td>${x.rsi == null ? "–" : Math.round(x.rsi)}</td><td>${num(x.volume_quote, 0)}</td></tr>`).join(""); };
+    $("#mc").innerHTML = (r.length > limit ? limit + " of " + r.length + " coins shown. " : r.length + " coins. ") + (r.length > limit ? '<a href="#" id="ma">Show all</a>' : ""); if ($("#ma")) $("#ma").onclick = e => { e.preventDefault(); limit = 1e6; show(); }; $("#mt").innerHTML = r.slice(0, limit).map(x => `<tr class="click" onclick="location.hash='#/coin/${x.symbol}'"><td>${coinCell(x.symbol)}</td><td>${x.price > 0 ? num(x.price, 8) : "–"}</td><td class="${cls(x.change_24h)}">${pct(x.change_24h, 1)}</td><td>${spark(x.spark)}</td><td>${x.ob_ratio == null ? "<span class='muted'>–</span>" : `<span class="mbar" title="${Math.round(x.ob_ratio * 100)}% buyers"><i style="width:${x.ob_ratio * 100}%"></i></span>`}</td><td class="${x.spread > 1 ? "warn" : "muted"}">${x.spread == null ? "–" : x.spread.toFixed(2) + "%"}</td><td class="${x.trend == "UP" ? "up" : x.trend == "DOWN" ? "down" : "muted"}">${x.trend || "–"}</td><td>${x.score == null ? "–" : Math.round(x.score)}</td><td>${x.p_up == null ? "–" : Math.round(x.p_up * 100) + "%"}</td><td>${x.rsi == null ? "–" : Math.round(x.rsi)}</td><td>${num(x.volume_quote, 0)}</td></tr>`).join(""); };
   document.querySelectorAll("th[data-k]").forEach(th => th.onclick = () => { const k = th.dataset.k; sortDir = sortKey == k ? -sortDir : -1; sortKey = k; show(); });
   $("#mf").oninput = show;
   async function draw() { rows = (await api("/api/market")).rows; rows.forEach(r => r.spread = r.ask > 0 && r.bid > 0 ? (r.ask - r.bid) / r.ask * 100 : null); show(); }
@@ -96,9 +139,10 @@ async function pageMarket() {
 }
 
 async function pageCoin(sym) {
-  $("#view").innerHTML = `<div id="ch"></div><div class="grid two" style="margin-top:14px"><div><div class="card"><div id="lc"></div><div id="chart"></div><div class="muted" style="margin-top:6px">5-minute candles. EMA = fast-moving average, VWAP = average price weighted by volume, ATR = how far a candle normally moves.</div></div>
+  $("#view").innerHTML = `<div id="ch"></div><div class="tiles" id="tiles"></div><div class="grid two" style="margin-top:14px"><div><div class="card"><div id="lc"></div><div id="chart"></div><div class="muted" style="margin-top:6px">5-minute candles. EMA = fast-moving average, VWAP = average price weighted by volume, ATR = how far a candle normally moves.</div></div>
+  <div id="obhost" style="margin-top:14px"></div>
   <div class="card" style="margin-top:14px"><h2>News about this coin</h2><div id="cn"></div></div></div><div id="side"></div></div>`;
-  let last = null; const chart = NChart.create($("#chart"));
+  let last = null; const chart = NChart.create($("#chart")); orderBookPanel($("#obhost"), sym);
   async function draw() {
     const d = await api("/api/coin?symbol=" + encodeURIComponent(sym)); last = d; const m = d.market, s = d.score;
     $("#ch").innerHTML = `<div class="row"><div><h1 class="coinh">${avatar(sym, 38)}${esc(sym)} <span class="tag">${s ? esc(s.trend) : "no scan yet"}</span></h1><div class="big">${m ? num(m.price, 8) : "–"} <span class="${cls(m && m.change_24h)}" style="font-size:16px">${m ? pct(m.change_24h, 2) : ""}</span></div></div>
@@ -107,6 +151,11 @@ async function pageCoin(sym) {
     $("#bb").onclick = async () => { $("#bb").textContent = "thinking..."; try { const r = await api("/api/brain/opinion", {symbol: sym}); toast("Brain says " + r.opinion, r.text); } catch (e) { toast("Brain", e.message); } $("#bb").textContent = "Ask Brain"; draw(); };
     $("#lc").innerHTML = d.live_chart ? `<div class="note">${esc(d.candle_note || "Chart built from live prices (no exchange candles exist for this coin).")}</div>` : "";
     chart.update(d, m && m.price);
+    const atrs = ((d.ind || {}).atr || []).filter(x => x != null), atr = atrs.length ? atrs[atrs.length - 1] : null, spr = m && m.ask > 0 && m.bid > 0 ? (m.ask - m.bid) / m.ask * 100 : null;
+    $("#tiles").innerHTML = [["24h volume", m ? compact(m.volume_quote) + (sym.endsWith("INR") ? " ₹" : " $") : "–", ""], ["Spread", spr == null ? "–" : spr.toFixed(2) + "%", spr > 1 ? "warn" : ""],
+      ["RSI 14", s ? Math.round(s.rsi) : "–", s && (s.rsi > 70 ? "down" : s.rsi < 30 ? "up" : "")], ["Candle size (ATR)", atr && m ? (atr / m.price * 100).toFixed(2) + "%" : "–", ""],
+      ["Trend", s ? s.trend : "–", s && (s.trend == "UP" ? "up" : s.trend == "DOWN" ? "down" : "")], ["Buyers in book", s && s.ob_ratio != null ? Math.round(s.ob_ratio * 100) + "%" : "–", s && s.ob_ratio != null ? (s.ob_ratio > .55 ? "up" : s.ob_ratio < .45 ? "down" : "") : ""]]
+      .map(([t, v, c]) => `<div class="tile"><span>${t}</span><b class="${c}">${v}</b></div>`).join("");
     $("#cn").innerHTML = d.news.map(n => `<div style="margin-bottom:8px"><a href="${esc(n.link)}" target="_blank" rel="noopener">${esc(n.title)}</a><div class="muted">${esc(n.source)} · ${ago(n.ts)} · sentiment ${n.sentiment}</div></div>`).join("") || "<div class='muted'>No news matched this coin yet.</div>";
     const bar = (l, v, c) => `<div>${l} <b>${v == null ? "–" : Math.round(v * 100) + "%"}</b></div><div class="bar"><i style="width:${(v || 0) * 100}%;background:${c}"></i></div>`;
     const lastModel = d.predictions.find(p => p.source == "model");
@@ -143,7 +192,7 @@ async function pagePredictions() {
   async function draw() {
     const a = await api("/api/accuracy");
     const card = (t, r) => `<div class="card"><h2>${t}</h2><div class="big">${r.n}</div><div class="muted">judged · ${r.pending} waiting<br>exact-label accuracy ${r.accuracy == null ? "–" : Math.round(r.accuracy * 100) + "%"}<br>strong UP signals ${r.up_signals}, right ${r.up_precision == null ? "–" : Math.round(r.up_precision * 100) + "%"}<br>avg net result per UP signal ${r.ev_net == null ? "–" : pct(r.ev_net * 100)}</div></div>`;
-    $("#ac").innerHTML = card("Model", a.model) + card("Baseline (no skill)", a.baseline) + card("Brain opinions", a.brain);
+    $("#ac").innerHTML = card("Model", a.model) + card("Flow: model + order book + momentum", a.flow) + card("Baseline (no skill)", a.baseline) + card("Brain opinions", a.brain);
     $("#cal").innerHTML = a.model.calibration.length ? `<table><thead><tr><th>Model said</th><th>Cases</th><th>Average predicted</th><th>Actually happened</th></tr></thead>${a.model.calibration.map(c => `<tr><td>${c.range}</td><td>${c.n}</td><td>${Math.round(c.predicted * 100)}%</td><td>${Math.round(c.actual * 100)}%</td></tr>`).join("")}</table>` : "<span class='muted'>Not enough judged predictions yet.</span>";
     const r = (await api("/api/predictions")).rows;
     $("#pr").innerHTML = r.map(p => `<tr title="${esc(p.reasons)}"><td>${ago(p.ts)}</td><td><a href="#/coin/${p.symbol}">${esc(p.symbol)}</a></td><td>${p.source}</td><td>${Math.round(p.p_up * 100)}%</td><td>${Math.round(p.p_down * 100)}%</td><td>${Math.round(p.p_expired * 100)}%</td><td>${p.label}</td><td class="${p.outcome == p.label ? "up" : p.outcome ? "down" : "muted"}">${p.outcome || "waiting"}</td></tr>`).join("");
@@ -203,11 +252,14 @@ async function pageSettings() {
 
 const RULE_LABEL = {spike: "1-min spike", m5: "5-min", m10: "10-min", m15: "15-min", climb: "Gradual climb"};
 async function pageMomentum() {
-  $("#view").innerHTML = `<h1>Momentum alerts</h1><div class="sub">You get a phone alert when a coin rises fast, using your bot's rules. Each alert is saved and judged later (did it reach +4% before -2% within 60 minutes?), so you can see which rule really works.</div><div class="grid"><div class="card" id="mset"></div><div class="card"><h2>Which rule works?</h2><div id="mst"></div></div></div><div class="card" style="margin-top:14px"><h2>Recent momentum alerts</h2><div class="tablewrap" id="mrc"></div></div>`;
+  $("#view").innerHTML = `<h1>Momentum alerts</h1><div id="mutebar"></div><div class="sub">You get a phone alert when a coin rises fast, using your bot's rules. Each alert is saved and judged later (did it reach +4% before -2% within 60 minutes?), so you can see which rule really works.</div><div class="grid"><div class="card" id="mset"></div><div class="card"><h2>Which rule works?</h2><div id="mst"></div></div></div><div class="card" style="margin-top:14px"><h2>Recent momentum alerts</h2><div class="tablewrap" id="mrc"></div></div>`;
   const F = [["spike_1m", "Fast spike in 1 min (%)"], ["gain_5m", "Gain in 5 min (%)"], ["gain_10m", "Gain in 10 min (%)"], ["gain_15m", "Gain in 15 min (%)"], ["climb_step", "Gradual climb: each 5-min step (%)"], ["cooldown_min", "Cooldown per coin and rule (minutes, 0 = none)"], ["min_volume_usdt", "HIDE coins under this daily volume ($, 0 = off)"], ["max_spread_pct", "HIDE wide-spread or stale coins above (%, 0 = off)"], ["risk_volume_usdt", "Risk warning: daily volume under ($)"], ["risk_spread_pct", "Risk warning: spread above (%)"]];
   let built = false;
   async function draw() {
     const d = await api("/api/momentum"), s = d.settings;
+    $("#mutebar").innerHTML = s.notify ? `<div class="card mutecard"><div><b>🔔 Notifications are ON</b><div class="muted">Momentum pop-ups and phone alerts.</div></div><button class="ghost" id="mm">🔕 Mute</button></div>` :
+      `<div class="card mutecard muted-on"><div><b>🔕 Momentum notifications are MUTED</b><div class="muted">No pop-ups, no phone notifications. Alerts are still saved and judged below.</div></div><button id="mm">🔔 Turn on</button></div>`;
+    $("#mm").onclick = () => muteMomentum(!!s.notify);
     if (!built) {
       built = true;
       $("#mset").innerHTML = `<h2>Your rules</h2><label class="row" style="margin-bottom:8px"><input type="checkbox" id="m_on" ${s.on ? "checked" : ""}> Momentum alerts on</label><label class="row" style="margin-bottom:8px"><input type="checkbox" id="m_risk_on" ${s.risk_on ? "checked" : ""}> ⚠️ Special RISK WARNING on alerts for risky-looking coins</label>` +
@@ -231,6 +283,7 @@ async function pageMomentum() {
 const pages = {home: pageHome, market: pageMarket, positions: pagePositions, momentum: pageMomentum, predictions: pagePredictions, news: pageNews, learning: pageLearning, alerts: pageAlerts, settings: pageSettings};
 async function route() {
   if (timer) clearInterval(timer);
+  if (window.__obTimer) clearInterval(window.__obTimer);
   const parts = (location.hash || "#/home").slice(2).split("/"), name = parts[0] || "home";
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.r == name || (name == "coin" && a.dataset.r == "market")));
   try { name == "coin" ? await pageCoin(decodeURIComponent(parts[1] || "")) : await (pages[name] || pageHome)(); }
@@ -242,7 +295,14 @@ async function poll() {
     $("#bell").textContent = "Alerts " + a.rows.length; $("#bell").className = "pill" + (a.rows.length ? " hot" : "");
     const age = h.data_age_sec; $("#live").textContent = age == null ? "waiting for data" : age < 60 ? "LIVE · " + age + "s" : "STALE · " + Math.round(age / 60) + "m old"; $("#live").className = "pill " + (age != null && age < 60 ? "ok" : "bad");
     $("#foot").innerHTML = (h.counts.market_latest) + " coins<br>" + h.counts.candles + " candles<br>" + (h.memory_mb || "?") + " MB RAM";
-    a.rows.slice().reverse().forEach(x => { if (!seen.has(x.id)) { seen.add(x.id); if (!firstAlerts) { toast(x.title, x.message, x.level); beep(); if (window.Notification && Notification.permission == "granted") new Notification(x.title, {body: x.message}); } } });
+    const fresh = a.rows.slice().reverse().filter(x => !seen.has(x.id)); fresh.forEach(x => seen.add(x.id));
+    if (!firstAlerts && fresh.length) {
+      const show = fresh.length > 2 ? fresh.slice(-1) : fresh;                  // many at once: one summary instead of a wall of cards
+      if (fresh.length > 2) toast(fresh.length + " new alerts", "Latest: " + fresh[fresh.length - 1].title + ". Open the Alerts page to see them all.", "medium", fresh.every(x => x.kind == "momentum") ? "momentum" : "");
+      else show.forEach(x => toast(x.title, x.message, x.level, x.kind));
+      beep();
+      if (window.Notification && Notification.permission == "granted") new Notification(fresh[fresh.length - 1].title, {body: fresh.length > 1 ? fresh.length + " new alerts" : fresh[0].message});
+    }
     firstAlerts = false;
   } catch (e) { $("#live").textContent = "offline"; $("#live").className = "pill bad"; }
 }

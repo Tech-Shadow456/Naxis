@@ -120,6 +120,19 @@ class MomentumTests(Base):
         got = self.flat_then(momentum.Detector(), 110.0, vol=500.0)
         self.assertFalse(got[0]["risky"])
 
+    def test_mute_saves_alert_silently(self):
+        db.set_setting(self.conn, "mom_notify", 0)
+        got = self.flat_then(momentum.Detector(), 110.0)
+        self.assertEqual(len(got), 1)                                     # still detected and tracked
+        a = self.conn.execute("SELECT acked FROM alerts WHERE kind='momentum'").fetchone()
+        self.assertEqual(a["acked"], 1)                                   # but already read: no pop-up, no phone notification
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM alerts WHERE acked=0").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM momentum_signals").fetchone()[0], 1)
+
+    def test_not_muted_by_default(self):
+        self.flat_then(momentum.Detector(), 110.0)
+        self.assertEqual(self.conn.execute("SELECT acked FROM alerts WHERE kind='momentum'").fetchone()[0], 0)
+
     def test_risk_stats(self):
         for risky, out in ((1, "DOWN"), (1, "DOWN"), (0, "UP")):
             self.conn.execute("INSERT INTO momentum_signals(ts,symbol,rule,gain,entry_price,status,outcome,risky) VALUES(1,'A','m5',2.5,100,'resolved',?,?)", (out, risky))
