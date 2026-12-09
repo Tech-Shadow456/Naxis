@@ -4,7 +4,7 @@ import os
 import threading
 import time
 
-from . import backup, config, db, evaluator, flow, learning, market, momentum, news, paper, orderbook, scanner
+from . import alarms, backup, config, currency, db, evaluator, flow, learning, market, momentum, news, paper, orderbook, scanner
 
 log = logging.getLogger("naxis")
 
@@ -55,6 +55,11 @@ class Monitor:
         except Exception as e:
             log.warning("momentum failed: %s", e)
             db.add_issue(conn, "momentum", e)
+        try:
+            alarms.check(conn, {r["symbol"]: r["price"] for r in rows if r["price"] > 0}, now)    # your price alarms, rising or falling
+        except Exception as e:
+            log.warning("alarms failed: %s", e)
+            db.add_issue(conn, "alarms", e)
         paper.guard_check(conn, {r["symbol"]: r["price"] for r in rows})
 
     def pick_coins(self, conn):
@@ -123,7 +128,7 @@ class Monitor:
             p = live["price"] if live else res["price"]        # show the CoinDCX price you would actually pay
             db.add_alert(conn, "info", "signal", res["symbol"],
                          f"{res['symbol']}: UP signal ({res['probs'][0] * 100:.0f}% chance of +4% before -2%)",
-                         f"Price {p:g}. Target {p * 1.04:g}, stop {p * 0.98:g}. Net if target hit: "
+                         f"Price {currency.price_text(conn, res['symbol'], p)}. Target {currency.price_text(conn, res['symbol'], p * 1.04)}, stop {currency.price_text(conn, res['symbol'], p * 0.98)}. Net if target hit: "
                          f"{config.WIN_NET * 100:+.2f}%, if stop hit: {config.LOSS_NET * 100:+.2f}% (after fees, GST, TDS). "
                          f"Why: " + "; ".join(why), ref=f"sig:{res['symbol']}:{res['candle_ts']}")
 

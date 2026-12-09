@@ -7,7 +7,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import assistant, backup, brain, config, db, evaluator, learning, market, momentum, news, orderbook, paper, scanner
+from . import alarms, assistant, backup, brain, config, currency, db, evaluator, learning, market, momentum, news, orderbook, paper, scanner
 from .indicators import rsi as rsi_fn, sma, ema_series, vwap_series, atr_series, macd_series, boll_series
 
 
@@ -52,6 +52,98 @@ def spark_of(det, sym):
     except RuntimeError:                       # the price thread changed it while we copied: skip this coin this time
         return None
     return pts[::-1][::4][::-1][-21:]
+
+
+def aggregate(rows, sec):
+    """Builds bigger candles (for example 1 hour) out of smaller saved ones."""
+    out = {}
+    for ts, o, h, l, c, v in rows:
+        b = ts // sec * sec
+        if b not in out:
+            out[b] = [b, o, h, l, c, v]
+        else:
+            x = out[b]
+            x[2], x[3], x[4], x[5] = max(x[2], h), min(x[3], l), c, x[5] + v
+    return [tuple(out[k]) for k in sorted(out)]
+
+
+def chart_block(rows, tf="5m"):
+    """Candles plus every indicator the chart can show, lined up with the candles."""
+    closes = [r[4] for r in rows]
+    ts_, hs, ls, vs = [r[0] for r in rows], [r[2] for r in rows], [r[3] for r in rows], [r[5] for r in rows]
+    macd_l, macd_s, macd_h = macd_series(closes)
+    bb_up, bb_lo = boll_series(closes)
+    n = len(rows)
+    ind = {"ema9": ema_series(closes, 9), "ema21": ema_series(closes, 21), "ema50": ema_series(closes, 50),
+           "vwap": vwap_series(ts_, hs, ls, closes, vs) if rows and tf not in ("1d", "1w") else [None] * n,
+           "atr": atr_series(hs, ls, closes) if rows else [], "macd": macd_l, "macd_signal": macd_s, "macd_hist": macd_h,
+           "bb_up": bb_up, "bb_lo": bb_lo, "has_volume": any(v > 0 for v in vs)}
+    return {"candles": [list(r) for r in rows], "rsi": rsi_series(closes), "ind": ind}
+
+
+def api_chart(conn, qs, app):
+    sym = (qs.get("symbol", [""])[0]).upper()
+    tf = (qs.get("tf", ["5m"])[0] or "5m").lower()
+    if tf not in market.TF_SEC:
+        return {"error": "unknown time frame"}
+    sec, note, feed, rows = market.TF_SEC[tf], None, None, None
+    mon = getattr(app, "monitor", None)
+    if tf == "5m":
+        note = ensure_candles(conn, app, sym)
+        rows = conn.execute("SELECT ts,open,high,low,close,volume FROM candles WHERE symbol=? AND interval='5m' "
+                            "ORDER BY ts DESC LIMIT 300", (sym,)).fetchall()[::-1]
+    else:
+        cache = app.__dict__.setdefault("chart_cache", {})
+        hit = cache.get((sym, tf))
+        ttl = 15 if sec <= 900 else 60 if sec <= 14400 else 300
+        if hit and time.time() - hit[0] < ttl:
+            rows, feed = hit[1], hit[2]
+        else:
+            err = None
+            if mon and getattr(mon, "client", None):
+                try:
+                    rows, feed = mon.client.candles_tf(sym, tf, 200 if tf == "1w" else 300)
+                    cache[(sym, tf)] = (time.time(), rows, feed)
+                except Exception as e:
+                    err = str(e)[:100]
+            if rows is None:
+                base = conn.execute("SELECT ts,open,high,low,close,volume FROM candles WHERE symbol=? AND interval='5m' "
+                                    "ORDER BY ts DESC LIMIT 4000", (sym,)).fetchall()[::-1]
+                if tf != "1m" and base:
+                    rows = aggregate([tuple(r) for r in base], sec)[-300:]
+                    note = "Built from your saved 5-minute candles" + (f" (exchange said: {err})" if err else "")
+                else:
+                    return {"tf": tf, "candles": [], "rsi": [], "ind": chart_block([], tf)["ind"], "feed": None,
+                            "note": f"No {tf} candles are available for this coin right now" + (f" ({err})" if err else "") + ".",
+                            "interval_sec": sec}
+    out = chart_block(rows, tf)
+    out.update({"tf": tf, "note": note, "feed": feed, "interval_sec": sec})
+    return out
+
+
+def api_alarms(conn, qs, app):
+    return alarms.listing(conn, (qs.get("symbol", [""])[0]) or None)
+
+
+def post_alarm_add(conn, body, app):
+    return alarms.add(conn, str(body.get("symbol", "")), body.get("price"), str(body.get("direction", "auto")), str(body.get("note", "")))
+
+
+def post_alarm_delete(conn, body, app):
+    alarms.remove(conn, body.get("id"))
+    return {"ok": True}
+
+
+def api_rate(conn, qs, app):
+    return {"rate": currency.rate(conn), "mode": currency.mode(conn), "source": "USDT/INR price from CoinDCX market data"}
+
+
+def post_currency(conn, body, app):
+    m = str(body.get("mode", "")).upper()
+    if m not in ("USD", "INR"):
+        raise ValueError("mode must be USD or INR")
+    db.set_setting(conn, "display_currency", m)
+    return {"ok": True, "mode": m, "rate": currency.rate(conn)}
 
 
 def api_orderbook(conn, qs, app):
@@ -180,7 +272,7 @@ def api_alerts(conn, qs, app):
 
 def api_learning(conn, qs, app):
     return {"models": learning.list_models(conn), "experiments": learning.list_experiments(conn),
-            "active": db.get_setting(conn, "active_model_id"), "train": app.train}
+            "active": db.get_setting(conn, "active_model_id"), "train": app.train, "backfill": getattr(app, "backfill", {})}
 
 
 def api_settings(conn, qs, app):
@@ -223,7 +315,7 @@ def api_home(conn, qs, app):
 GET = {"/api/health": api_health, "/api/market": api_market, "/api/coin": api_coin, "/api/positions": api_positions,
        "/api/predictions": api_predictions, "/api/accuracy": api_accuracy, "/api/news": api_news,
        "/api/alerts": api_alerts, "/api/learning": api_learning, "/api/settings": api_settings,
-       "/api/chat": api_chat, "/api/home": api_home, "/api/momentum": api_momentum, "/api/orderbook": api_orderbook}
+       "/api/chat": api_chat, "/api/home": api_home, "/api/momentum": api_momentum, "/api/orderbook": api_orderbook, "/api/chart": api_chart, "/api/rate": api_rate, "/api/alarms": api_alarms}
 
 
 # ---------------------------------------------------------------- POST handlers
@@ -288,6 +380,45 @@ def post_train(conn, body, app):
             c.close()
 
     app.train = {"running": True, "started": int(time.time())}
+    threading.Thread(target=job, daemon=True).start()
+    return {"started": True}
+
+
+def post_backfill(conn, body, app):
+    """Downloads recent candles for the most liquid coins (same as the 'backfill' command) from a button, with no terminal."""
+    mon = getattr(app, "monitor", None)
+    if not mon or not getattr(mon, "client", None):
+        raise ValueError("NAXIS needs its live connection running to download history.")
+    if getattr(app, "backfill", {}).get("running"):
+        return {"started": False, "reason": "The history download is already running."}
+    n = max(5, min(100, int(body.get("n", 30))))
+    app.backfill = {"running": True, "done": 0, "total": 0, "saved": 0, "started": int(time.time())}
+
+    def job():
+        c = db.connect(app.db_path)
+        try:
+            syms = market.liquid_symbols(c, n)
+            syms += market.small_symbols(c, config.SMALL_N, exclude=set(syms))
+            app.backfill["total"] = len(syms)
+            for sym in syms:
+                got = None
+                for lim in (1000, 500, 200):
+                    try:
+                        got, _feed = mon.client.candles_any(sym, "5m", lim)
+                        break
+                    except Exception:
+                        pass
+                if got and time.time() - got[-1][0] <= 1800:
+                    market.store_candles(c, sym, got)
+                    app.backfill["saved"] += 1
+                elif not got:
+                    market.add_live(c, sym)
+                app.backfill["done"] += 1
+            app.backfill.update(running=False, finished=int(time.time()))
+        except Exception as e:
+            app.backfill.update(running=False, error=str(e)[:150], finished=int(time.time()))
+        finally:
+            c.close()
     threading.Thread(target=job, daemon=True).start()
     return {"started": True}
 
@@ -364,10 +495,10 @@ def post_brain_opinion(conn, body, app):
 
 
 POST = {"/api/chat": post_chat, "/api/positions/add": post_pos_add, "/api/positions/close": post_pos_close,
-        "/api/watch": post_watch, "/api/alerts/ack": post_ack, "/api/learning/train": post_train,
+        "/api/watch": post_watch, "/api/alerts/ack": post_ack, "/api/learning/train": post_train, "/api/learning/backfill": post_backfill,
         "/api/learning/approve": post_approve, "/api/learning/reject": post_reject,
         "/api/learning/rollback": post_rollback, "/api/backup": post_backup, "/api/settings": post_settings,
-        "/api/brain/opinion": post_brain_opinion, "/api/momentum/settings": post_momentum_settings}
+        "/api/brain/opinion": post_brain_opinion, "/api/momentum/settings": post_momentum_settings, "/api/currency": post_currency, "/api/alarms/add": post_alarm_add, "/api/alarms/delete": post_alarm_delete}
 
 
 class Handler(BaseHTTPRequestHandler):

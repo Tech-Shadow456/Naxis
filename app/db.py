@@ -50,12 +50,16 @@ CREATE TABLE IF NOT EXISTS data_issues(id INTEGER PRIMARY KEY, ts INTEGER, sourc
 CREATE TABLE IF NOT EXISTS momentum_signals(
   id INTEGER PRIMARY KEY, ts INTEGER, symbol TEXT, rule TEXT, gain REAL, entry_price REAL,
   status TEXT DEFAULT 'open', outcome TEXT, resolved_ts INTEGER, risky INTEGER DEFAULT 0, risk_note TEXT);
+CREATE TABLE IF NOT EXISTS price_alarms(
+  id INTEGER PRIMARY KEY, symbol TEXT, price REAL, direction TEXT, base_price REAL, created_ts INTEGER, note TEXT,
+  status TEXT DEFAULT 'active', triggered_ts INTEGER, triggered_price REAL);
+CREATE INDEX IF NOT EXISTS ix_alarm_status ON price_alarms(status, symbol);
 CREATE INDEX IF NOT EXISTS ix_mom_status ON momentum_signals(status, ts);
 """
 
 TABLES = ["market_latest", "market_snapshots", "candles", "scores", "news", "predictions",
           "prediction_outcomes", "paper_positions", "paper_trades", "model_versions", "experiments",
-          "app_settings", "alerts", "chat_messages", "watchlist", "data_issues", "momentum_signals"]
+          "app_settings", "alerts", "chat_messages", "watchlist", "data_issues", "momentum_signals", "price_alarms"]
 
 
 def connect(path=None):

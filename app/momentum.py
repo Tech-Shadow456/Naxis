@@ -11,7 +11,7 @@ test used for predictions, so you can see which rule really works.
 import time
 from collections import deque
 
-from . import config, db, market
+from . import config, currency, db, market
 
 # key, label, window in seconds, settings key
 RULES = [("spike", "1 min", 60, "spike_1m"), ("m5", "5 min", 300, "gain_5m"),
@@ -142,14 +142,14 @@ class Detector:
                 return "stale last price"
         return None
 
-    def risk_reasons(self, r, m, rate, cfg):
+    def risk_reasons(self, r, m, rate, cfg, conn=None):
         """Plain-language reasons this move may be fake or hard to trade. Empty list = looks normal."""
         if not cfg["risk_on"]:
             return []
         out, sym, price = [], r["symbol"], r["price"]
         vol = (r.get("volume_quote") or 0.0) / (rate if sym.endswith("INR") else 1.0)
         if vol < cfg["risk_volume_usdt"]:
-            out.append(f"very low trading: only about ${vol:,.0f} traded in 24h, so a few small trades can move the price")
+            out.append(f"very low trading: only about {currency.usd_text(conn, vol) if conn is not None else "$" + format(vol, ",.0f")} traded in 24h, so a few small trades can move the price")
         bid, ask = r.get("bid") or 0.0, r.get("ask") or 0.0
         if bid <= 0 or ask <= 0:
             out.append("no buy/sell quotes, so you may not be able to trade at this price")
@@ -191,7 +191,7 @@ class Detector:
             if why:
                 continue
             best = max(hits, key=lambda m: m["ratio"])
-            best["risks"] = self.risk_reasons(r, best, rate, cfg)
+            best["risks"] = self.risk_reasons(r, best, rate, cfg, conn)
             cands.append((best["ratio"], r, best))
         cands.sort(key=lambda c: -c[0])
         fired = []
@@ -215,7 +215,7 @@ class Detector:
             warn = "⚠️ RISK WARNING, this coin may be fake or hard to trade: " + "; ".join(risks) + ". "
         ob = self.ob_cache.get(sym)
         ob_txt = f" Order book: buyers {ob * 100:.0f}% / sellers {100 - ob * 100:.0f}%." if ob is not None else ""
-        msg = (f"{warn}{RULE_NAMES[m['rule']]}.{ob_txt} Price {fmt_price(price)}. Volume about ${vol:,.0f} a day{spread_txt}. "
+        msg = (f"{warn}{RULE_NAMES[m['rule']]}.{ob_txt} Price {currency.price_text(conn, sym, price)}. Volume about {currency.usd_text(conn, vol)} a day{spread_txt}. "
                f"It has already moved: to profit you need about another +{config.BREAKEVEN_MOVE * 100:.1f}% just to cover fees and TDS. "
                f"NAXIS will check later whether it reached +4% before -2%. Not advice.")
         level = "high" if risks or m["ratio"] >= 2 or m["rule"] in ("m10", "m15") else "medium"

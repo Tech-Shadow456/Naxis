@@ -25,8 +25,8 @@ function orderBookPanel(host, sym) {
     };
     area(bids.map(r => [r.price, r.cum_value]), "#2ee59d", "rgba(46,229,157,.18)");
     area(asks.map(r => [r.price, r.cum_value]), "#ff5470", "rgba(255,84,112,.18)");
-    g.strokeStyle = "rgba(255,255,255,.3)"; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x(a.mid), 0); g.lineTo(x(a.mid), H - 14); g.stroke(); g.setLineDash([]);
-    g.fillStyle = "#8b96ad"; g.fillText(fp(lo), 2, H - 3); g.fillText(fp(a.mid), Math.max(2, Math.min(W - 40, x(a.mid) - 16)), H - 3); g.fillText(fp(hi), W - 44, H - 3);
+    g.strokeStyle = (getComputedStyle(document.documentElement).getPropertyValue("--chart-cross") || "rgba(255,255,255,.3)").trim(); g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x(a.mid), 0); g.lineTo(x(a.mid), H - 14); g.stroke(); g.setLineDash([]);
+    g.fillStyle = (getComputedStyle(document.documentElement).getPropertyValue("--chart-txt") || "#8b96ad").trim(); g.fillText(fp(lo), 2, H - 3); g.fillText(fp(a.mid), Math.max(2, Math.min(W - 40, x(a.mid) - 16)), H - 3); g.fillText(fp(hi), W - 44, H - 3);
   }
 
   function list(rows, side, wall, a) {
@@ -38,8 +38,14 @@ function orderBookPanel(host, sym) {
       r.map(x => `<div class="obrow ${wall && wall.price == x.price ? "wall" : ""}"><i style="width:${(x.qty / mx * 100).toFixed(0)}%"></i><span>${fp(x.price)}</span><span>${fq(x.qty)}</span><span>${fv(x.value)}${wall && wall.price == x.price ? " 🧱" : ""}</span></div>`).join("") + "</div>";
   }
 
-  function render(a) {
-    last = a;
+  function scaled(a) {   // show prices and money in the chosen currency (rupees or USDT); quantities stay in coins
+    const k = conv(sym); if (k == 1) return a; const row = r => Object.assign({}, r, {price: r.price * k, value: r.value * k, cum_value: r.cum_value * k});
+    const w = x => x && Object.assign({}, x, {price: x.price * k, value: x.value * k});
+    return Object.assign({}, a, {bids: a.bids.map(row), asks: a.asks.map(row), mid: a.mid * k, total_buy: a.total_buy * k, total_sell: a.total_sell * k,
+      bands: a.bands.map(b => Object.assign({}, b, {buy: b.buy * k, sell: b.sell * k})), walls: {bid: w(a.walls.bid), ask: w(a.walls.ask)}});
+  }
+  function render(a0) {
+    last = a0; const a = scaled(a0);
     const buy = Math.round(a.buy_share), cl = a.pressure > .08 ? "up" : a.pressure < -.08 ? "down" : "muted";
     const b1 = a.bands[1], sp = a.spread_pct;
     host.querySelector("#obsrc").textContent = (a.feed || "") + " · updated just now";
@@ -60,7 +66,7 @@ function orderBookPanel(host, sym) {
       <div class="obgrid"><div><div class="obtitle up">Buyers (waiting to buy)</div>${list(a.bids, "bid", a.walls.bid, a)}</div><div><div class="obtitle down">Sellers (waiting to sell)</div>${list(a.asks, "ask", a.walls.ask, a)}</div></div>
       <table class="obslip"><thead><tr><th>If you trade now</th><th>Buy costs extra</th><th>Sell gets less</th></tr></thead><tbody>
         ${["100", "1000", "5000"].map(k => `<tr><td>$${Number(k).toLocaleString()}</td><td>${sl(a.slippage[k].buy)}</td><td>${sl(a.slippage[k].sell)}</td></tr>`).join("")}</tbody></table>
-      <div class="obnotes"><b>What this means</b><ul>${a.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>
+      <div class="obnotes"><b>What this means</b><ul>${a.notes.map(n => `<li>${esc(fx.mode == "INR" ? atext({message: n, symbol: sym}) : n)}</li>`).join("")}</ul>
       <div class="muted">An order book is a snapshot and big orders can be placed or pulled in a second. NAXIS also feeds this into its "flow" prediction and judges it later, so you can see if it really helps.</div></div>`;
     body.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { st.sort = b.dataset.s; render(last); });
     body.querySelector("[data-m]").onclick = () => { st.more = !st.more; render(last); };
@@ -77,5 +83,5 @@ function orderBookPanel(host, sym) {
   }
   if (window.__obTimer) clearInterval(window.__obTimer);
   draw(); window.__obTimer = setInterval(() => { if (host.isConnected) draw(); else clearInterval(window.__obTimer); }, 4000);
-  window.addEventListener("resize", () => { if (last && host.isConnected) drawDepth(last); });
+  window.addEventListener("resize", () => { if (last && host.isConnected) drawDepth(scaled(last)); });
 }

@@ -1,0 +1,53 @@
+name: Build NAXIS for PC
+# Run it from the Actions tab: "Build NAXIS for PC" -> "Run workflow". Download the files from the bottom of the finished run.
+on:
+  workflow_dispatch:
+  push:
+    paths: ["app/**", "static/**", "naxis_desktop.py", "run.bat", "run.sh", ".github/workflows/desktop.yml"]
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows, sep: ";", exe: "dist/NAXIS.exe" }
+          - { os: ubuntu-latest, name: linux, sep: ":", exe: "dist/NAXIS" }
+          - { os: macos-latest, name: mac, sep: ":", exe: "dist/NAXIS" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m pip install --upgrade pip pyinstaller
+      - name: Build the program
+        run: pyinstaller --noconfirm --clean --onefile --name NAXIS --add-data "static${{ matrix.sep }}static" --collect-submodules app naxis_desktop.py
+      - name: Check the built program really starts
+        run: ${{ matrix.exe }} --selftest
+      - name: Pack (Linux and Mac keep the executable flag)
+        if: matrix.name != 'windows'
+        run: tar czf NAXIS-${{ matrix.name }}.tar.gz -C dist NAXIS
+      - name: Upload Windows program
+        if: matrix.name == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: naxis-windows
+          path: dist/NAXIS.exe
+      - name: Upload Linux / Mac program
+        if: matrix.name != 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: naxis-${{ matrix.name }}
+          path: NAXIS-${{ matrix.name }}.tar.gz
+  portable:
+    # No program to trust: the plain files plus run.bat / run.sh. Needs Python 3 installed on the PC.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: zip -r NAXIS-portable.zip app static naxis_desktop.py run.bat run.sh README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: naxis-portable
+          path: NAXIS-portable.zip

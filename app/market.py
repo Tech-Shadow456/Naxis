@@ -21,6 +21,11 @@ class SymbolNotFound(ApiError):
 STABLES = {"USDT", "USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDD", "EUR", "GBP", "AEUR", "PYUSD", "USD1"}
 
 
+TF_SEC = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800}
+KUCOIN_TYPES = {"1m": ("1min", 60), "5m": ("5min", 300), "15m": ("15min", 900), "30m": ("30min", 1800), "1h": ("1hour", 3600),
+                "4h": ("4hour", 14400), "1d": ("1day", 86400), "1w": ("1week", 604800)}
+
+
 class Client:
     """Talks to CoinDCX. `fetch` can be replaced (tests use fake data instead of the internet)."""
 
@@ -244,6 +249,7 @@ class Client:
             raise
 
     def _mexc_candles(self, symbol, interval="5m", limit=500):
+        interval = {"1h": "60m", "1w": "1W"}.get(interval, interval)       # MEXC names these differently
         data = self._mexc_get("/api/v3/klines", {"symbol": self._binance_symbol(symbol), "interval": interval,
                                                  "limit": min(limit, 1000)})
         return self._klines_rows(data, symbol)
@@ -270,8 +276,9 @@ class Client:
 
     def _kucoin_candles(self, symbol, interval="5m", limit=500):
         now = int(time.time())
-        data = self._kucoin_get("/api/v1/market/candles", {"type": "5min", "symbol": self._kucoin_symbol(symbol),
-                                                           "startAt": now - min(limit, 1500) * 300 - 300, "endAt": now + 300})
+        ktype, sec = KUCOIN_TYPES.get(interval, KUCOIN_TYPES["5m"])
+        data = self._kucoin_get("/api/v1/market/candles", {"type": ktype, "symbol": self._kucoin_symbol(symbol),
+                                                           "startAt": now - min(limit, 1500) * sec - sec, "endAt": now + sec})
         scale = self._scale_for(symbol)
         rows, seen = [], set()
         for k in data:          # KuCoin order: [time, open, CLOSE, HIGH, LOW, volume, turnover], newest first
@@ -360,6 +367,32 @@ class Client:
                 return rows, feed
             except Exception as e:      # a feed that misbehaves in any way is simply skipped
                 problems.append(f"{feed}: {str(e)[:80]}")
+        raise ApiError("; ".join(problems))
+
+    def candles_tf(self, symbol, tf, limit=300):
+        """Candles for any chart time frame (1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w). Returns (rows, feed_name). Same safety checks as candles_any,
+        but a daily or weekly candle is allowed to be older, because it opened that long ago."""
+        if tf not in TF_SEC:
+            raise ApiError("unknown time frame")
+        if tf == "5m":
+            return self.candles_any(symbol, "5m", limit)
+        first = self.symbol_feed.get(symbol) or self.candle_source
+        order = [first] + [f for f in self.FEED_ORDER if f != first]
+        problems = []
+        for feed in order:
+            try:
+                rows = self._feed_candles(feed, symbol, tf, limit)
+                if not rows:
+                    raise ApiError("no usable candles")
+                age = time.time() - rows[-1][0]
+                if age > TF_SEC[tf] + 1800:
+                    raise ApiError("candles are stale")
+                ref = self.last_prices.get(symbol)
+                if feed != "coindcx" and ref and abs(rows[-1][4] / ref - 1) > config.PRICE_MATCH_TOL:
+                    raise ApiError("price does not match CoinDCX")
+                return rows, feed
+            except Exception as e:
+                problems.append(f"{feed}: {str(e)[:60]}")
         raise ApiError("; ".join(problems))
 
     def orderbook_for(self, symbol, feed=None):

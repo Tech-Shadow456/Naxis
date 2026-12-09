@@ -18,7 +18,7 @@ All later commands are run inside `~/NAXIS`. If you open a new terminal, type `c
 ```
 python3 -m unittest discover -s tests
 ```
-Success ends with `OK` (about 130 tests).
+Success ends with `OK` (about 145 tests).
 
 ## 3. Stage 0: can this PC run the Brain?
 ```
@@ -223,3 +223,34 @@ Change the limits, or turn the warning off, on the Momentum page. That page also
 **Flow prediction.** NAXIS now saves a second prediction next to the model's, called **flow**: the model's probability nudged by the order book (buyers vs sellers, walls, spread, thin book) and by momentum (rising with buyers backing it = up a little; rising while sellers stack up, or already up 8% in 15 minutes = down a little). The nudge is small and bounded. Both are judged by the same +4% before -2% test, and the Predictions page shows them side by side, so you will see with real results whether the order book and momentum add anything. Momentum alerts also show the order-book split and warn when sellers dominate it.
 
 **Dashboard.** Home has market breadth, 24h volume, momentum counts, a heatmap of the top 40 coins and a live momentum feed. Market has a 20-minute sparkline and a buyers-vs-sellers bar for every coin. Coin pages have a row of key numbers (volume, spread, RSI, candle size, trend, buyers in book).
+
+## 24. NAXIS for PC (Windows, Linux, Mac) from the GitHub Actions tab
+The same NAXIS runs on your phone and on a PC. Build the PC version in GitHub: open your repository, tab **Actions**, workflow **Build NAXIS for PC**, button **Run workflow** (it also runs by itself after each push). When the run turns green, scroll to **Artifacts** at the bottom and download:
+- **naxis-windows**: `NAXIS.exe`. Double-click it. A black window opens (leave it open) and your browser shows NAXIS. Windows may say "Windows protected your PC": click **More info**, then **Run anyway**. Close the black window to stop NAXIS.
+- **naxis-linux** / **naxis-mac**: a `.tar.gz`. Extract it, then in a terminal in that folder run `./NAXIS` (if needed first `chmod +x NAXIS`; on a Mac also run `xattr -dr com.apple.quarantine NAXIS` once). The Mac build is for Apple Silicon Macs.
+- **naxis-portable**: plain files, no program to trust. Needs Python 3 on the PC. Unzip, then double-click `run.bat` (Windows) or run `./run.sh` (Linux/Mac). Use this if an antivirus blocks `NAXIS.exe`.
+
+Good to know:
+- NAXIS keeps its data in a folder **NAXIS_data** next to the program. Move or back up that folder to keep your history.
+- The phone app and the PC version each have their **own** data. You can run both whenever you like. To copy history from one to the other, run `backup` on one (`NAXIS.exe backup`, or the phone's backups), and `restore FILE` on the other.
+- Other commands work through the program too: `NAXIS.exe backfill 30`, `NAXIS.exe train`, `NAXIS.exe models`, `NAXIS.exe approve 1`, `NAXIS.exe diagnose`. A new PC copy starts with no history: run `backfill` and `train` once if you want predictions there (momentum alerts and the order book work straight away).
+- If NAXIS is already open and you start it again, it simply opens the existing one in your browser. If port 8000 is busy it uses 8001, 8002 and so on.
+- NAXIS only listens on this PC. Nothing outside can open it, and it never trades.
+- The build checks itself: after building, GitHub starts the finished program with `--selftest` and fails the run if a page is missing.
+
+## 25. Trading-app upgrade: charts, heatmap, alarms, rupees, light and dark mode
+**Charts (open any coin).** Time frames 1m, 5m, 15m, 30m, 1h, 4h, 1D, 1W (bigger frames come from the exchange; if it cannot supply one, NAXIS builds it from your saved 5-minute candles and says so). Chart types: Candles, Heikin Ashi, Bars, Line, Area. The **ƒx Indicators** button switches Volume, EMA, VWAP, Bollinger, RSI, MACD and ATR on and off, and Grid lines. Only volume is on at first, so the chart is clean. **Drawing tools:** trend line, horizontal line, vertical line, rectangle, Fibonacci, text note, measure (price change, % and time between two points). Pick a colour, draw by dragging (one tap for lines and notes). Tap a drawing to select it, drag its dots to change it, 🗑 deletes it, ↶ undoes, Clear removes all. Drawings are saved per coin and stay in place when you change time frame. ⛶ opens full screen. Two fingers left-right zoom, up-down change height.
+**Price alarms.** On a coin press **🔔 Alarm** (or the 🔔 chart tool, then tap a price level) and enter a price. You are alerted (pop-up and phone notification) when the price reaches or crosses it, **rising or falling**; "Auto" picks the direction. Alarm lines show on the chart. All alarms are on the **Price alarms** page. They are checked every price update while NAXIS runs.
+**Heatmap page.** All coins as tiles, sorted by price change: biggest gain first or biggest loss first, 24-hour or last 20 minutes, USDT / INR / all coins, top 30 to all.
+**₹ / $ button (top bar).** Converts every USDT price, volume, chart, order book and alert text to rupees using CoinDCX's own USDT/INR price. No other price source is used. It only changes how things are shown. New alerts, including phone notifications, are written in rupees while it is on.
+**Light and dark mode (🌙 / ☀️ in the top bar).** Starts with your phone or PC setting and remembers your choice. Charts, order book, heatmap and everything else follow it.
+**Layout.** Phones get a bottom bar (Home, Market, Heatmap, Momentum, More) and a More sheet with everything else plus the theme and currency switches. PCs get a grouped sidebar.
+NAXIS does not place real orders: it has no exchange keys and never trades. Use your exchange app to trade; NAXIS watches, alerts and tracks.
+
+## 26. Installing the phone app (APK) and updating it
+1. On GitHub open **Actions**, then **Build NAXIS Android APK**, then the newest green run. Download **naxis-apk** at the bottom, unzip it and open `app-debug.apk` on your phone (allow "install unknown apps" for your browser or files app when asked).
+2. **One time only:** this version is signed with a fixed key. If your phone already has an older NAXIS (signed with a random key from an earlier build) Android says the app conflicts. Uninstall the old NAXIS first, then install the new one. The old app's saved history on the phone is deleted by Android when you uninstall, and it fills up again as NAXIS runs (run `backfill`/`train` again if you use predictions).
+3. From now on every new APK installs straight over the old one and keeps your data.
+
+## 27. No terminal needed
+Phone app and PC program: just open them. Everything is set up from screens. For predictions, open **Learning**, press **1. Download history** (about a minute, once), then **2. Train and compare models**, then **Approve** a model that beats the baseline. Alerts, charts, order book, heatmap and price alarms work without any of that.

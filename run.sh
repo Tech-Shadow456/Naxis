@@ -1,4 +1,4 @@
 #!/bin/bash
-# Starts NAXIS. Stop it with Ctrl+C.
+# Starts NAXIS and opens your browser. Stop it with Ctrl+C.
 cd "$(dirname "$0")"
-python3 -m app.cli run
+python3 naxis_desktop.py
