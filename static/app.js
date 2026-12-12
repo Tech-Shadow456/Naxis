@@ -86,6 +86,29 @@ function renderToggles() {
   document.querySelectorAll(".mthm").forEach(e => e.textContent = light ? "🌙 Switch to dark mode" : "☀️ Switch to light mode");
 }
 
+// ------------------------------------------------------------------ app zoom, tabs, refresh
+let uiZ = 1; try { uiZ = parseFloat(localStorage.getItem("naxis_zoom") || "1") || 1; } catch (e) { /* default */ }
+let zTick = 0;
+function setZoom(z, save = true) {
+  uiZ = Math.max(.75, Math.min(1.35, Math.round(z * 100) / 100)); document.documentElement.style.setProperty("--z", uiZ);
+  const zv = $("#zval"); if (zv) zv.textContent = Math.round(uiZ * 100) + "%";
+  if (save) { try { localStorage.setItem("naxis_zoom", uiZ); } catch (e) { /* blocked */ } }
+  if (!zTick) zTick = requestAnimationFrame(() => { zTick = 0; window.dispatchEvent(new Event("resize")); });
+}
+function tabify(root, key, onTab) {
+  const btns = root.querySelectorAll(".tabs button"), panes = root.querySelectorAll(".tabpane");
+  const open = t => { btns.forEach(b => b.classList.toggle("on", b.dataset.t == t)); panes.forEach(p => p.classList.toggle("on", p.dataset.p == t)); try { sessionStorage.setItem("tab:" + key, t); } catch (e) { /* blocked */ } if (onTab) onTab(t); };
+  btns.forEach(b => b.onclick = () => open(b.dataset.t));
+  let saved = null; try { saved = sessionStorage.getItem("tab:" + key); } catch (e) { /* blocked */ }
+  open(saved && root.querySelector(`.tabs button[data-t="${saved}"]`) ? saved : btns[0].dataset.t);
+  return open;
+}
+const ring = v => { const n = v == null ? null : Math.max(0, Math.min(100, Math.round(v))); return `<div class="ring" style="--p:${n || 0};--rc:${n == null ? "var(--muted)" : n >= 65 ? "var(--up)" : n >= 40 ? "var(--warn)" : "var(--down)"}"><b>${n == null ? "–" : n}</b><small>SCORE</small></div>`; };
+const dv = (sym, v) => fx.mode == "INR" ? (String(sym).endsWith("INR") ? v : v * (fx.rate || 0)) : (String(sym).endsWith("INR") ? v / (fx.rate || 1) : v);
+const money = v => (v < 0 ? "-" : "") + (fx.mode == "INR" ? "₹" : "$") + Math.abs(v).toLocaleString(undefined, {maximumFractionDigits: 2});
+const dur = s => s >= 86400 ? Math.floor(s / 86400) + "d " + Math.floor(s % 86400 / 3600) + "h" : s >= 3600 ? Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m" : Math.max(1, Math.round(s / 60)) + "m";
+const dstr = ts => ts ? new Date(ts * 1000).toLocaleString([], {day: "numeric", month: "short", year: "2-digit", hour: "2-digit", minute: "2-digit"}) : "–";
+
 // ------------------------------------------------------------------ avatars and profile picture
 function avatar(sym, size = 26) {
   const base = String(sym || "?").replace(/(USDT|INR)$/, "") || "?";
@@ -122,12 +145,13 @@ function openMe() {
 
 // ------------------------------------------------------------------ pages
 async function pageHome() {
-  $("#view").innerHTML = `<h1>Welcome back${getMe().name ? ", " + esc(getMe().name) : ""}</h1><div class="sub">Live market overview, your positions and your assistant.</div><div class="strip" id="strip"></div>
-  <div class="pulse" id="pulse"></div>
-  <div class="card heatcard"><h2>Market heatmap: top 40 USDT coins by volume (24h change)</h2><div class="heat" id="heat"></div></div>
-  <div class="grid two"><div><div class="card" style="margin-bottom:14px"><h2>Assistant</h2><div class="chat" id="chat"></div>
-  <div class="row"><input id="ci" style="flex:1" placeholder="Ask: top, positions, accuracy, news, explain SOLUSDT, help"><button id="cs">Send</button></div></div>
-  <div class="grid" id="cards"></div></div><div><div class="card" style="margin-bottom:14px"><h2>Momentum feed</h2><div id="hmom"></div></div><div class="card" style="margin-bottom:14px"><h2>Breaking news</h2><div id="hnews"></div></div><div class="card"><h2>Alerts</h2><div id="halerts"></div></div></div></div>`;
+  $("#view").innerHTML = `<div class="strip" id="strip"></div><div class="pulse" id="pulse"></div>
+  <div class="fitrow"><div class="card heatcard fitgrow"><h2>Heatmap · top 40 by volume</h2><div class="heat" id="heat"></div></div>
+  <div class="card tabcard fitgrow" id="htab"><div class="tabs"><button data-t="mom">Momentum</button><button data-t="alerts">Alerts</button><button data-t="news">News</button><button data-t="chat">Assistant</button><button data-t="over">Overview</button></div>
+    <div class="tabpane" data-p="mom"><div id="hmom"></div></div><div class="tabpane" data-p="alerts"><div id="halerts"></div></div><div class="tabpane" data-p="news"><div id="hnews"></div></div>
+    <div class="tabpane chatpane" data-p="chat"><div class="chat" id="chat"></div><div class="row"><input id="ci" style="flex:1" placeholder="Ask: top, positions, accuracy, news, explain SOLUSDT, help"><button id="cs">Send</button></div></div>
+    <div class="tabpane" data-p="over"><div class="grid" id="cards"></div></div></div></div>`;
+  tabify($("#htab"), "home");
   async function loadChat() { const c = await api("/api/chat"); $("#chat").innerHTML = c.rows.map(m => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("") || "<div class='muted'>Say hello, or type help.</div>"; $("#chat").scrollTop = 1e9; }
   async function send() { const t = $("#ci").value.trim(); if (!t) return; $("#ci").value = ""; $("#chat").insertAdjacentHTML("beforeend", `<div class="msg user">${esc(t)}</div><div class="msg assistant muted">thinking...</div>`); $("#chat").scrollTop = 1e9; try { await api("/api/chat", {text: t}); } catch (e) { toast("Chat error", e.message); } loadChat(); }
   $("#cs").onclick = send; $("#ci").onkeydown = e => { if (e.key === "Enter") send(); };
@@ -156,7 +180,7 @@ async function pageHome() {
 
 async function pageMarket() {
   $("#view").innerHTML = `<h1>Market</h1><div class="sub">Every USDT and INR coin on CoinDCX. Click a row for the live chart. Click a heading to sort. Spread is the gap between buy and sell price: a wide spread (orange) eats your profit on top of the 2.2% fees.</div>
-  <div class="card"><div class="row" style="margin-bottom:10px"><input id="mf" placeholder="Filter, e.g. BTC"><span class="muted" id="mc"></span></div><div class="tablewrap"><table><thead><tr>
+  <div class="card fitgrow tcard"><div class="row" style="margin-bottom:10px"><input id="mf" placeholder="Filter, e.g. BTC"><span class="muted" id="mc"></span></div><div class="tablewrap"><table><thead><tr>
   ${[["symbol", "Coin"], ["price", "Price"], ["change_24h", "24h %"], [null, "20 min"], ["ob_ratio", "Buyers vs sellers"], ["spread", "Spread"], ["trend", "Trend"], ["score", "Score"], ["p_up", "P(up)"], ["rsi", "RSI"], ["volume_quote", "Volume"]].map(([k, t]) => k ? `<th data-k="${k}">${t}</th>` : `<th>${t}</th>`).join("")}
   </tr></thead><tbody id="mt"></tbody></table></div></div>`;
   let rows = [], limit = 300;
@@ -169,25 +193,27 @@ async function pageMarket() {
 }
 
 async function pageCoin(sym) {
-  $("#view").innerHTML = `<div id="ch"></div><div id="alarmhost"></div><div class="tiles" id="tiles"></div><div class="grid two" style="margin-top:14px"><div><div class="card"><div id="lc"></div><div id="chart"></div><div class="muted" style="margin-top:6px">Pick a time frame and chart type above. ƒx adds indicators. Draw with the tools, tap 🔔 then a price level to set an alarm there.</div></div>
-  <div id="obhost" style="margin-top:14px"></div>
-  <div class="card" style="margin-top:14px"><h2>News about this coin</h2><div id="cn"></div></div></div><div id="side"></div></div>`;
+  $("#view").innerHTML = `<div id="ch"></div><div class="fitrow coinrow"><div class="card chartcard fitgrow"><div id="lc"></div><div id="chart" class="fitchart"></div></div>
+  <div class="card tabcard fitgrow" id="ctab"><div class="tabs"><button data-t="book">Order book</button><button data-t="alarms">Alarms</button><button data-t="stats">Stats</button><button data-t="analysis">Analysis</button><button data-t="news">News</button></div>
+    <div class="tabpane" data-p="book"><div id="obhost"></div></div><div class="tabpane" data-p="alarms"><div id="alarmhost"></div></div>
+    <div class="tabpane" data-p="stats"><div class="tiles" id="tiles"></div></div><div class="tabpane" data-p="analysis"><div id="side"></div></div><div class="tabpane" data-p="news"><div id="cn"></div></div></div></div>`;
+  let openTab = () => {};
   let last = null, myAlarms = [];
-  const chart = NChart.create($("#chart"), {symbol: sym, scale: conv(sym), onAlarm: p => alarmBox(p)}); orderBookPanel($("#obhost"), sym);
+  const chart = NChart.create($("#chart"), {symbol: sym, scale: conv(sym), fit: true, onAlarm: p => { openTab("alarms"); alarmBox(p); }}); orderBookPanel($("#obhost"), sym);
+  let alarmShown = false; openTab = tabify($("#ctab"), "coin", t => { if (t == "alarms" && !alarmShown) { alarmShown = true; alarmBox(); } });
   const coinLines = d => { const out = []; (d.positions || []).forEach(p => out.push({price: p.entry_price, color: "#1a8fd8", label: "buy"}, {price: p.stop_price, color: "#ef4a5b", label: "stop"}, {price: p.target_price, color: "#22b573", label: "target"}));
     myAlarms.forEach(a => out.push({price: a.price, color: "#f5a623", label: "🔔 " + (a.direction == "above" ? "rises to" : "falls to")})); return out; };
   async function refreshAlarms() { try { myAlarms = (await api("/api/alarms?symbol=" + encodeURIComponent(sym))).active; } catch (e) { myAlarms = []; } if (last) chart.setLines(coinLines(last)); }
   async function alarmBox(prefill) {
     await refreshAlarms(); const k = conv(sym), cur = last && last.market ? last.market.price : null, unit = fx.mode == "INR" || sym.endsWith("INR") ? "₹" : "", v0 = prefill != null ? prefill * k : cur ? cur * k : "";
     const host = $("#alarmhost");
-    host.innerHTML = `<div class="card alarmcard"><div class="row" style="justify-content:space-between"><h2>🔔 Price alarm for ${esc(sym)}</h2><button class="ghost" id="alx">Close</button></div>
+    host.innerHTML = `<div class="card alarmcard"><h2>🔔 Price alarm for ${esc(sym)}</h2>
       <div class="muted">You get an alert when the price reaches or crosses your price, going up or going down. Price now: <b>${cur ? pxs(sym, cur) : "–"}</b></div>
       <div class="row" style="margin:8px 0"><input id="alp" inputmode="decimal" placeholder="Alarm price ${unit}" value="${v0 ? Number(Number(v0).toPrecision(7)) : ""}"><select id="ald"><option value="auto">Auto: alert when price gets there</option><option value="above">Alert when it rises to it</option><option value="below">Alert when it falls to it</option></select></div>
       <div class="row"><input id="aln" placeholder="Note (optional)" maxlength="60" style="flex:1"><button id="als">Set alarm</button></div><div id="allist" style="margin-top:10px"></div></div>`;
     const list = () => { $("#allist").innerHTML = myAlarms.map(a => `<div class="alrow"><span>${a.direction == "above" ? "▲ rises to" : "▼ falls to"} <b>${pxs(sym, a.price)}</b>${a.note ? ` <span class="muted">· ${esc(a.note)}</span>` : ""}</span><button class="ghost" data-del="${a.id}">✕</button></div>`).join("") || "<div class='muted'>No active alarms on this coin.</div>";
       $("#allist").querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("/api/alarms/delete", {id: b.dataset.del}); await refreshAlarms(); list(); }); };
-    list(); host.scrollIntoView({behavior: "smooth", block: "nearest"});
-    $("#alx").onclick = () => { host.innerHTML = ""; };
+    list(); 
     $("#als").onclick = async () => { const v = parseFloat(String($("#alp").value).replace(/,/g, "")); if (!(v > 0)) return toast("Enter a price", "Type the price you want the alarm at.");
       try { const r = await api("/api/alarms/add", {symbol: sym, price: v / k, direction: $("#ald").value, note: $("#aln").value}); toast("Alarm set", (r.direction == "above" ? "You will be alerted when " : "You will be alerted when ") + sym + (r.direction == "above" ? " rises to " : " falls to ") + pxs(sym, r.price)); await refreshAlarms(); list(); }
       catch (e) { toast("Could not set the alarm", e.message); } };
@@ -195,10 +221,15 @@ async function pageCoin(sym) {
   refreshAlarms();
   async function draw() {
     const d = await api("/api/coin?symbol=" + encodeURIComponent(sym)); last = d; const m = d.market, s = d.score;
-    $("#ch").innerHTML = `<div class="row"><div><h1 class="coinh">${avatar(sym, 38)}${esc(sym)} <span class="tag">${s ? esc(s.trend) : "no scan yet"}</span></h1><div class="big">${m ? pxs(sym, m.price) : "–"} <span class="${cls(m && m.change_24h)}" style="font-size:16px">${m ? pct(m.change_24h, 2) : ""}</span></div></div>
-    <div style="margin-left:auto" class="row"><button class="ghost" id="alb">🔔 Alarm</button><button class="ghost" id="wb">${d.watching ? "Unwatch" : "Watch"}</button><button class="ghost" id="bb">Ask Brain</button></div></div>`;
-    $("#alb").onclick = () => alarmBox(); $("#wb").onclick = async () => { await api("/api/watch", {symbol: sym, on: !d.watching}); draw(); };
-    $("#bb").onclick = async () => { $("#bb").textContent = "thinking..."; try { const r = await api("/api/brain/opinion", {symbol: sym}); toast("Brain says " + r.opinion, r.text); } catch (e) { toast("Brain", e.message); } $("#bb").textContent = "Ask Brain"; draw(); };
+    const closes = (d.candles || []).slice(-60).map(c => c[4] * conv(sym)), chg = m ? m.change_24h : null;
+    const chips = s ? [["Trend", s.trend, s.trend == "UP" ? "up" : s.trend == "DOWN" ? "down" : ""], ["RSI", Math.round(s.rsi), s.rsi > 70 ? "down" : s.rsi < 30 ? "up" : ""], ["Volume", num(s.vol_ratio, 1) + "×", s.vol_ratio > 1.5 ? "up" : ""],
+      ["Book", s.ob_ratio == null ? "–" : Math.round(s.ob_ratio * 100) + "% buy", s.ob_ratio == null ? "" : s.ob_ratio > .55 ? "up" : s.ob_ratio < .45 ? "down" : ""], ["1h", s.ret_1h == null ? "–" : pct(s.ret_1h, 1), cls(s.ret_1h)]] : [];
+    $("#ch").innerHTML = `<div class="card hero"><div class="heroTop"><div class="heroL">${avatar(sym, 44)}<div><div class="hname">${esc(sym)}</div><div class="hprice">${m ? pxs(sym, m.price) : "–"} <span class="${cls(chg)}">${m ? pct(chg, 2) : ""}</span></div></div></div>
+      <div class="heroM">${spark(closes, 110, 34)}</div>${ring(s ? s.score : null)}
+      <div class="heroB"><button class="hbtn" id="alb" title="Price alarm">🔔</button><button class="hbtn" id="wb" title="${d.watching ? "Stop watching" : "Watch this coin"}">${d.watching ? "★" : "☆"}</button><button class="hbtn" id="bb" title="Ask the Brain">🧠</button></div></div>
+      <div class="herochips">${chips.map(([k, v, c]) => `<span class="hc"><i>${k}</i><b class="${c}">${v}</b></span>`).join("") || '<span class="muted">No scan yet for this coin.</span>'}</div></div>`;
+    $("#alb").onclick = () => { openTab("alarms"); alarmBox(); }; $("#wb").onclick = async () => { await api("/api/watch", {symbol: sym, on: !d.watching}); draw(); };
+    $("#bb").onclick = async () => { $("#bb").textContent = "…"; try { const r = await api("/api/brain/opinion", {symbol: sym}); toast("Brain says " + r.opinion, r.text); } catch (e) { toast("Brain", e.message); } draw(); };
     $("#lc").innerHTML = d.live_chart ? `<div class="note">${esc(d.candle_note || "Chart built from live prices (no exchange candles exist for this coin).")}</div>` : "";
     chart.setScale(conv(sym)); chart.setLive(m && m.price); chart.setLines(coinLines(d));
     const atrs = ((d.ind || {}).atr || []).filter(x => x != null), atr = atrs.length ? atrs[atrs.length - 1] : null, spr = m && m.ask > 0 && m.bid > 0 ? (m.ask - m.bid) / m.ask * 100 : null;
@@ -225,16 +256,54 @@ async function pageCoin(sym) {
 }
 
 async function pagePositions() {
-  $("#view").innerHTML = `<h1>Positions</h1><div class="sub">Coins you hold (or practise with). Live profit or loss after fees, GST and TDS (before 30% tax). NAXIS never places orders.</div>
-  <div class="card" style="margin-bottom:14px"><h2>Add a position</h2><div class="row"><input id="a1" placeholder="Coin e.g. SOLUSDT"><input id="a2" placeholder="Buy price"><input id="a3" placeholder="Quantity"><input id="a4" placeholder="Stop (optional)"><input id="a5" placeholder="Target (optional)"><button id="ab">Add</button></div></div>
-  <div class="card"><div class="tablewrap"><table><thead><tr><th>Coin</th><th>Status</th><th>Bought</th><th>Now</th><th>Qty</th><th>Stop</th><th>Target</th><th>Net P/L</th><th>%</th><th></th></tr></thead><tbody id="pt"></tbody></table></div></div>`;
-  $("#ab").onclick = async () => { try { await api("/api/positions/add", {symbol: $("#a1").value, price: $("#a2").value, qty: $("#a3").value, stop: $("#a4").value, target: $("#a5").value}); draw(); } catch (e) { toast("Could not add", e.message); } };
-  async function draw() {
-    const r = (await api("/api/positions")).rows;
-    $("#pt").innerHTML = r.map(p => `<tr><td><a href="#/coin/${p.symbol}">${esc(p.symbol)}</a></td><td>${p.status}${p.level ? ' <span class="tag">' + p.level + "</span>" : ""}</td><td>${num(p.entry_price, 6)}</td><td>${pxs(p.symbol, p.price)}</td><td>${num(p.qty, 6)}</td><td>${num(p.stop_price, 6)}</td><td>${num(p.target_price, 6)}</td><td class="${cls(p.pnl)}">${num(p.pnl)}</td><td class="${cls(p.pnl_pct)}">${pct(p.pnl_pct)}</td><td>${p.status == "open" ? `<button class="ghost" data-id="${p.id}">Close</button>` : ""}</td></tr>`).join("") || "<tr><td colspan=10 class='muted'>No positions yet.</td></tr>";
-    document.querySelectorAll("button[data-id]").forEach(b => b.onclick = async () => { const pr = prompt("Sell price (leave empty for the current price)", ""); try { await api("/api/positions/close", {id: b.dataset.id, price: pr}); draw(); } catch (e) { toast("Could not close", e.message); } });
+  let filter = "all", rows = [];
+  $("#view").innerHTML = `<h1>Portfolio</h1><div class="sub">Enter what you bought. NAXIS keeps the history and shows your profit or loss after fees, GST and TDS (before 30% tax). Amounts follow the ₹ / $ button. NAXIS never places orders.</div>
+  <div class="tiles" id="psum"></div>
+  <div class="grid two"><div class="card"><h2>Profit and loss history</h2><canvas id="pcv" class="pcv"></canvas><div class="muted" id="pnote"></div></div><div class="card"><h2>By asset</h2><div class="assets" id="passets"></div></div></div>
+  <div class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><h2>Add what you bought</h2><button class="ghost" id="ptog">＋ Add</button></div>
+    <div id="pform" hidden><div class="row"><input id="a1" placeholder="Coin e.g. SOLUSDT" size="14"><input id="a2" inputmode="decimal" placeholder="Buy price (coin's own currency)" size="14"><input id="a3" inputmode="decimal" placeholder="Quantity" size="10"></div>
+    <div class="row" style="margin-top:8px"><label class="muted">Bought on <input id="a6" type="datetime-local"></label><input id="a4" inputmode="decimal" placeholder="Stop (optional)" size="10"><input id="a5" inputmode="decimal" placeholder="Target (optional)" size="10"></div>
+    <div class="row" style="margin-top:8px"><input id="a7" placeholder="Note (optional)" maxlength="80" style="flex:1"><button id="ab">Save</button></div></div></div>
+  <div class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><h2>History</h2><div class="row" id="pfil"><button class="chip on" data-f="all">All</button><button class="chip" data-f="open">Open</button><button class="chip" data-f="closed">Closed</button></div></div>
+  <div class="tablewrap"><table><thead><tr><th>Coin</th><th>Status</th><th>Bought</th><th>Now / sold</th><th>Qty</th><th>Profit / loss</th><th>Bought on</th><th>Held</th><th></th></tr></thead><tbody id="pt"></tbody></table></div></div>`;
+  $("#ptog").onclick = () => { $("#pform").hidden = !$("#pform").hidden; };
+  $("#ab").onclick = async () => { try { await api("/api/positions/add", {symbol: $("#a1").value, price: $("#a2").value, qty: $("#a3").value, stop: $("#a4").value, target: $("#a5").value, bought: $("#a6").value, note: $("#a7").value}); toast("Saved", "Added to your portfolio."); ["a1", "a2", "a3", "a4", "a5", "a6", "a7"].forEach(i => $("#" + i).value = ""); $("#pform").hidden = true; draw(); } catch (e) { toast("Could not save", e.message); } };
+  $("#pfil").querySelectorAll("button").forEach(b => b.onclick = () => { filter = b.dataset.f; $("#pfil").querySelectorAll("button").forEach(x => x.classList.toggle("on", x == b)); table(); });
+  function curve(pts) {
+    const cv = $("#pcv"), k = cv.getBoundingClientRect().width / (cv.clientWidth || 1) || 1, dpr = (window.devicePixelRatio || 1) * k, W = cv.clientWidth, H = cv.clientHeight; cv.width = W * dpr; cv.height = H * dpr;
+    const c = cv.getContext("2d"); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H); c.font = "11px system-ui,sans-serif";
+    const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+    if (pts.length < 2) { c.fillStyle = css("--chart-txt"); c.fillText("Close a position to start your profit and loss history.", 12, 24); return; }
+    const vs = pts.map(p => p[1]), lo = Math.min(0, ...vs), hi = Math.max(0, ...vs), pad = (hi - lo) * .1 || 1, y = v => H - 18 - (v - lo + pad) / (hi - lo + 2 * pad) * (H - 30), x = i => 8 + i / (pts.length - 1) * (W - 70);
+    c.strokeStyle = css("--chart-grid"); c.beginPath(); c.moveTo(0, y(0)); c.lineTo(W - 60, y(0)); c.stroke();
+    const up = vs[vs.length - 1] >= 0, col = up ? css("--up") : css("--down");
+    c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(x(i), y(p[1])) : c.moveTo(x(i), y(p[1]))); c.strokeStyle = col; c.lineWidth = 2; c.stroke();
+    c.lineTo(x(pts.length - 1), y(0)); c.lineTo(x(0), y(0)); c.closePath(); c.fillStyle = col + "22"; c.fill();
+    c.fillStyle = css("--chart-txt"); c.fillText(money(vs[vs.length - 1]), W - 58, y(vs[vs.length - 1]) + 4); c.fillText(new Date(pts[0][0] * 1000).toLocaleDateString([], {day: "numeric", month: "short"}), 8, H - 3); c.fillText(new Date(pts[pts.length - 1][0] * 1000).toLocaleDateString([], {day: "numeric", month: "short"}), W - 118, H - 3);
   }
-  await draw(); setTimer(draw, 5000);
+  function summary() {
+    let inv = 0, val = 0, unreal = 0, real = 0, wins = 0, nc = 0; const by = {};
+    rows.forEach(p => { const a = by[p.symbol] = by[p.symbol] || {n: 0, oq: 0, oc: 0, up: 0, rl: 0, w: 0, c: 0}; a.n++;
+      if (p.status == "open") { inv += dv(p.symbol, p.entry_price * p.qty); val += dv(p.symbol, p.price * p.qty); unreal += dv(p.symbol, p.pnl); a.oq += p.qty; a.oc += p.entry_price * p.qty; a.up += p.pnl; }
+      else { real += dv(p.symbol, p.pnl); nc++; a.c++; a.rl += p.pnl; if (p.pnl > 0) { wins++; a.w++; } } });
+    $("#psum").innerHTML = [["Invested (open)", money(inv), ""], ["Value now", money(val), ""], ["Open profit / loss", money(unreal), cls(unreal)], ["Realized (closed)", money(real), cls(real)], ["Total profit / loss", money(real + unreal), cls(real + unreal)], ["Win rate (closed)", nc ? Math.round(wins / nc * 100) + "% of " + nc : "–", ""]].map(([t, v, c]) => `<div class="tile"><span>${t}</span><b class="${c}">${v}</b></div>`).join("");
+    const closed = rows.filter(p => p.status == "closed").sort((x, y) => x.closed_ts - y.closed_ts); let cum = 0; const pts = closed.map(p => { cum += dv(p.symbol, p.pnl); return [p.closed_ts, cum]; });
+    if (pts.length) pts.unshift([closed[0].opened_ts, 0]); curve(pts);
+    $("#pnote").textContent = nc ? "Cumulative profit and loss of your closed positions, in " + (fx.mode == "INR" ? "rupees" : "dollars (USDT)") + "." : "";
+    $("#passets").innerHTML = Object.entries(by).sort((x, y) => (y[1].oc + y[1].rl) - (x[1].oc + x[1].rl)).map(([sym, a]) => `<a class="asset" href="#/coin/${sym}">${avatar(sym, 30)}<div><b>${esc(sym)}</b><div class="muted">${a.n} trade${a.n > 1 ? "s" : ""}${a.oq ? " · holding " + num(a.oq, 6) + " at avg " + pxs(sym, a.oc / a.oq) : ""}</div></div><div class="aR"><span class="${cls(a.up)}">${a.oq ? money(dv(sym, a.up)) : "–"}</span><small class="muted">open</small><span class="${cls(a.rl)}">${a.c ? money(dv(sym, a.rl)) : "–"}</span><small class="muted">${a.c ? "closed" + (a.c ? ", " + Math.round(a.w / a.c * 100) + "% won" : "") : "closed"}</small></div></a>`).join("") || "<div class='muted'>No positions yet. Add what you bought above.</div>";
+  }
+  function table() {
+    const r = rows.filter(p => filter == "all" || p.status == filter);
+    $("#pt").innerHTML = r.map(p => `<tr><td><a href="#/coin/${p.symbol}">${esc(p.symbol)}</a>${p.note ? `<div class="muted">${esc(p.note)}</div>` : ""}</td><td>${p.status}${p.level && p.status == "open" ? ' <span class="tag">' + p.level + "</span>" : ""}</td><td>${pxs(p.symbol, p.entry_price)}</td><td>${pxs(p.symbol, p.price)}</td><td>${num(p.qty, 6)}</td>
+      <td class="${cls(p.pnl)}">${money(dv(p.symbol, p.pnl))}<div>${pct(p.pnl_pct, 2)}</div></td><td>${dstr(p.opened_ts)}${p.closed_ts ? `<div class="muted">sold ${dstr(p.closed_ts)}</div>` : ""}</td><td>${dur((p.closed_ts || Date.now() / 1000) - p.opened_ts)}</td>
+      <td class="nowrap" data-row="${p.id}">${p.status == "open" ? `<button class="ghost" data-sell="${p.id}" data-px="${p.price}">Sell</button> ` : ""}<button class="ghost" data-del="${p.id}">🗑</button></td></tr>`).join("") || "<tr><td colspan=9 class='muted'>Nothing here yet.</td></tr>";
+    $("#pt").querySelectorAll("[data-sell]").forEach(b => b.onclick = () => { const cell = b.parentElement; cell.innerHTML = `<input class="sellin" inputmode="decimal" value="${Number(b.dataset.px)}" size="9"><button data-ok>OK</button><button class="ghost" data-no>✕</button>`;
+      cell.querySelector("[data-no]").onclick = () => table();
+      cell.querySelector("[data-ok]").onclick = async () => { try { const r2 = await api("/api/positions/close", {id: b.dataset.sell, price: cell.querySelector("input").value}); toast("Closed", "Result " + money(dv(rows.find(x => x.id == b.dataset.sell).symbol, r2.pnl)) + " (" + pct(r2.pct, 2) + ")"); draw(); } catch (e) { toast("Could not close", e.message); } }; });
+    $("#pt").querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { if (b.dataset.arm) { await api("/api/positions/delete", {id: b.dataset.del}); draw(); } else { b.dataset.arm = 1; b.textContent = "Sure?"; setTimeout(() => { if (b.isConnected) { delete b.dataset.arm; b.textContent = "🗑"; } }, 3000); } });
+  }
+  async function draw() { rows = (await api("/api/positions")).rows; summary(); if (!document.querySelector(".sellin")) table(); }
+  await draw(); setTimer(draw, 6000);
 }
 
 async function pagePredictions() {
@@ -333,7 +402,7 @@ async function pageMomentum() {
 async function pageHeatmap() {
   let S = {scope: "USDT", top: 100, dir: "desc", basis: "24h"}; try { S = Object.assign(S, JSON.parse(localStorage.getItem("naxis_heat") || "{}")); } catch (e) { /* defaults */ }
   $("#view").innerHTML = `<h1>Heatmap</h1><div class="sub">Every coin as a coloured tile, sorted by price change. Green = rising, red = falling, deeper colour = bigger move. Tap a tile to open the coin.</div>
-    <div class="card"><div class="heatctl"><select id="hs"><option value="USDT">USDT coins</option><option value="INR">INR coins</option><option value="ALL">All coins</option></select>
+    <div class="card fitgrow tcard"><div class="heatctl"><select id="hs"><option value="USDT">USDT coins</option><option value="INR">INR coins</option><option value="ALL">All coins</option></select>
     <select id="ht"><option value="30">Top 30 by volume</option><option value="60">Top 60</option><option value="100">Top 100</option><option value="200">Top 200</option><option value="0">All coins</option></select>
     <select id="hd"><option value="desc">Biggest gain first ↓</option><option value="asc">Biggest loss first ↑</option></select>
     <select id="hb"><option value="24h">24-hour change</option><option value="20m">Last 20 minutes</option></select></div>
@@ -359,7 +428,7 @@ async function pageAlarms() {
   $("#view").innerHTML = `<h1>Price alarms</h1><div class="sub">Pick a coin and a price. NAXIS alerts you (pop-up and phone notification) when the price reaches or crosses it, going up or going down. You can also set one from a coin's page or by tapping 🔔 on its chart.</div>
     <div class="card"><h2>New alarm</h2><div class="row"><input id="as" placeholder="Coin, e.g. SOLUSDT" size="14"><input id="ap" inputmode="decimal" placeholder="Price" size="10"><select id="ad"><option value="auto">Auto</option><option value="above">Rises to</option><option value="below">Falls to</option></select></div>
     <div class="row" style="margin-top:8px"><input id="an" placeholder="Note (optional)" maxlength="60" style="flex:1"><button id="ab2">Set alarm</button></div><div class="muted" id="ahint" style="margin-top:6px"></div></div>
-    <div class="grid two" style="margin-top:14px"><div class="card"><h2>Active alarms</h2><div id="aa"></div></div><div class="card"><h2>Recently triggered</h2><div id="at"></div></div></div>`;
+    <div class="grid two" style="margin-top:14px"><div class="card"><h2>Active alarms</h2><div id="aa"></div></div><div class="card"><div class="row" style="justify-content:space-between"><h2>Alarm history</h2><button class="ghost" id="aclr">Clear history</button></div><div class="muted" id="asum"></div><div id="at"></div></div></div>`;
   const unit = () => { const sy = $("#as").value.trim().toUpperCase(); $("#ahint").textContent = sy ? "Price in " + (sy.endsWith("INR") || fx.mode == "INR" ? "rupees (₹)" : "USDT") + "." : "Price is in " + (fx.mode == "INR" ? "rupees (₹) for USDT coins" : "the coin's own currency (USDT or INR)") + "."; };
   $("#as").oninput = unit; unit();
   $("#ab2").onclick = async () => { const sy = $("#as").value.trim().toUpperCase(), v = parseFloat(String($("#ap").value).replace(/,/g, "")); if (!sy || !(v > 0)) return toast("Fill in the coin and the price", "");
@@ -368,7 +437,10 @@ async function pageAlarms() {
     const d = await api("/api/alarms");
     $("#aa").innerHTML = d.active.map(a => `<div class="alrow"><span><a href="#/coin/${a.symbol}"><b>${esc(a.symbol)}</b></a> ${a.direction == "above" ? "▲ rises to" : "▼ falls to"} <b>${pxs(a.symbol, a.price)}</b><div class="muted">set ${ago(a.created_ts)} at ${pxs(a.symbol, a.base_price)}${a.note ? " · " + esc(a.note) : ""}</div></span><button class="ghost" data-del="${a.id}">✕</button></div>`).join("") || "<div class='muted'>No active alarms.</div>";
     $("#aa").querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("/api/alarms/delete", {id: b.dataset.del}); draw(); });
-    $("#at").innerHTML = d.triggered.map(a => `<div class="alrow"><span><a href="#/coin/${a.symbol}"><b>${esc(a.symbol)}</b></a> ${a.direction == "above" ? "rose to" : "fell to"} <b>${pxs(a.symbol, a.price)}</b><div class="muted">hit ${ago(a.triggered_ts)} at ${pxs(a.symbol, a.triggered_price)}</div></span><button class="ghost" data-del="${a.id}">✕</button></div>`).join("") || "<div class='muted'>Nothing triggered yet.</div>";
+    const hit = d.history.filter(a => a.status == "triggered").length; $("#asum").textContent = d.history.length ? hit + " hit · " + (d.history.length - hit) + " cancelled" : "";
+    $("#at").innerHTML = d.history.map(a => a.status == "triggered" ? `<div class="alrow"><span>✅ <a href="#/coin/${a.symbol}"><b>${esc(a.symbol)}</b></a> ${a.direction == "above" ? "rose to" : "fell to"} <b>${pxs(a.symbol, a.price)}</b><div class="muted">hit ${ago(a.triggered_ts)} at ${pxs(a.symbol, a.triggered_price)} · set ${dstr(a.created_ts)}</div></span><button class="ghost" data-del="${a.id}">✕</button></div>` :
+      `<div class="alrow"><span>⛔ <a href="#/coin/${a.symbol}"><b>${esc(a.symbol)}</b></a> ${a.direction == "above" ? "rise to" : "fall to"} <b>${pxs(a.symbol, a.price)}</b><div class="muted">cancelled ${ago(a.triggered_ts)} · set ${dstr(a.created_ts)}</div></span><button class="ghost" data-del="${a.id}">✕</button></div>`).join("") || "<div class='muted'>No history yet.</div>";
+    $("#aclr").onclick = async () => { await api("/api/alarms/clear", {}); draw(); };
     $("#at").querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("/api/alarms/delete", {id: b.dataset.del}); draw(); });
   }
   await draw(); setTimer(draw, 8000);
@@ -380,6 +452,7 @@ async function route() {
   if (timer) clearInterval(timer);
   if (window.__obTimer) clearInterval(window.__obTimer);
   const parts = (location.hash || "#/home").slice(2).split("/"), name = parts[0] || "home";
+  $("#view").className = ["home", "coin", "market", "heatmap"].includes(name) ? "fit" : "";
   document.querySelectorAll("nav a[data-r], .sheet a[data-r]").forEach(a => a.classList.toggle("on", a.dataset.r == name || (name == "coin" && a.dataset.r == "market")));
   const inMore = ["positions", "alarms", "predictions", "news", "learning", "alerts", "settings"].includes(name); const bm = $("#bm"); if (bm) bm.classList.toggle("on", inMore);
   try { name == "coin" ? await pageCoin(decodeURIComponent(parts[1] || "")) : await (pages[name] || pageHome)(); }
@@ -412,6 +485,14 @@ $("#q").onkeydown = async e => {
   } catch (err) { location.hash = "#/coin/" + (/(USDT|INR)$/.test(v) ? v : v + "USDT"); }
 };
 window.addEventListener("hashchange", route); $("#me").onclick = openMe; renderMe();
+$("#refresh").onclick = async () => { const b = $("#refresh"); b.classList.add("spin"); try { await Promise.all([loadRate(), poll(), route()]); } finally { setTimeout(() => b.classList.remove("spin"), 500); } };
+$("#mreload").onclick = () => location.reload();
+$("#zin").onclick = () => setZoom(uiZ + .1); $("#zout").onclick = () => setZoom(uiZ - .1); $("#zreset").onclick = () => setZoom(1);
+setZoom(uiZ, false);
+(() => { let pz = null; const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  document.addEventListener("touchstart", e => { if (e.touches.length == 2 && !e.target.closest(".ch-wrap")) pz = {d0: dist(e.touches) || 1, z0: uiZ}; }, {passive: true});
+  document.addEventListener("touchmove", e => { if (pz && e.touches.length == 2) { e.preventDefault(); setZoom(pz.z0 * dist(e.touches) / pz.d0, false); } }, {passive: false});
+  document.addEventListener("touchend", e => { if (pz && e.touches.length < 2) { pz = null; setZoom(uiZ); } }, {passive: true}); })();
 $("#cur").onclick = toggleCurrency; $("#theme").onclick = toggleTheme; $("#mtheme").onclick = toggleTheme; $("#mcur").onclick = toggleCurrency;
 $("#bm").onclick = () => { $("#more").hidden = false; }; $("#mclose").onclick = () => { $("#more").hidden = true; };
 $("#more").onclick = e => { if (e.target.id == "more" || e.target.closest("a")) $("#more").hidden = true; };

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>NAXIS</title>
 <meta name="theme-color" content="#070a12">
 <link rel="icon" type="image/svg+xml" href="/logo.svg">
@@ -18,7 +18,7 @@
       <a href="#/home" data-r="home"><i>🏠</i><span>Home</span></a>
       <a href="#/market" data-r="market"><i>📊</i><span>Market</span></a>
       <a href="#/heatmap" data-r="heatmap"><i>🔥</i><span>Heatmap</span></a>
-      <a href="#/positions" data-r="positions"><i>💼</i><span>Positions</span></a>
+      <a href="#/positions" data-r="positions"><i>💼</i><span>Portfolio</span></a>
       <a href="#/alarms" data-r="alarms"><i>⏰</i><span>Price alarms</span></a>
       <div class="navgrp">Signals</div>
       <a href="#/momentum" data-r="momentum"><i>⚡</i><span>Momentum</span></a>
@@ -35,6 +35,7 @@
     <header>
       <input id="q" placeholder="Search a coin, e.g. SOLUSDT" autocomplete="off">
       <span id="live" class="pill">connecting</span>
+      <button id="refresh" class="hbtn" aria-label="Refresh" title="Refresh">⟳</button>
       <button id="cur" class="hbtn" aria-label="Currency">$</button>
       <button id="theme" class="hbtn" aria-label="Light or dark mode">🌙</button>
       <a id="bell" href="#/alerts" class="pill">🔔 0</a>
@@ -53,7 +54,7 @@
 <div id="more" class="sheet" hidden><div class="sheetbox">
   <div class="sheethead"><b>More</b><button class="ghost" id="mclose">Close</button></div>
   <div class="sheetgrid">
-    <a href="#/positions" data-r="positions"><i>💼</i><span>Positions</span></a>
+    <a href="#/positions" data-r="positions"><i>💼</i><span>Portfolio</span></a>
     <a href="#/alarms" data-r="alarms"><i>⏰</i><span>Price alarms</span></a>
     <a href="#/predictions" data-r="predictions"><i>🎯</i><span>Predictions</span></a>
     <a href="#/alerts" data-r="alerts"><i>🔔</i><span>Alerts</span></a>
@@ -61,7 +62,8 @@
     <a href="#/learning" data-r="learning"><i>🧠</i><span>Learning</span></a>
     <a href="#/settings" data-r="settings"><i>⚙️</i><span>Settings</span></a>
   </div>
-  <div class="sheetbtns"><button class="ghost mthm" id="mtheme">🌙 Switch to dark mode</button><button class="ghost mcur" id="mcur">💱 Convert prices to INR (₹)</button></div>
+  <div class="zoomrow"><span>Text and screen size</span><div class="row"><button class="ghost" id="zout">A−</button><b id="zval">100%</b><button class="ghost" id="zin">A+</button><button class="ghost" id="zreset">Reset</button></div></div>
+  <div class="sheetbtns"><button class="ghost" id="mreload">🔄 Reload app (get the latest version)</button><button class="ghost mthm" id="mtheme">🌙 Switch to dark mode</button><button class="ghost mcur" id="mcur">💱 Convert prices to INR (₹)</button></div>
 </div></div>
 <div id="toasts"></div>
 <script src="/chart.js"></script>

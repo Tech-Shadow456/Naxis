@@ -129,6 +129,11 @@ def post_alarm_add(conn, body, app):
     return alarms.add(conn, str(body.get("symbol", "")), body.get("price"), str(body.get("direction", "auto")), str(body.get("note", "")))
 
 
+def post_alarm_clear(conn, body, app):
+    alarms.clear_history(conn)
+    return {"ok": True}
+
+
 def post_alarm_delete(conn, body, app):
     alarms.remove(conn, body.get("id"))
     return {"ok": True}
@@ -328,11 +333,31 @@ def post_chat(conn, body, app):
     return {"reply": assistant.reply(conn, str(body.get("text", "")))}
 
 
+def parse_when(v):
+    """A date typed by the user: unix seconds, or an ISO text such as 2026-12-09T14:30 (local time of the device)."""
+    if v in (None, ""):
+        return None
+    s = str(v).strip()
+    if s.isdigit():
+        return int(s)
+    from datetime import datetime
+    try:
+        return int(datetime.fromisoformat(s).timestamp())
+    except ValueError:
+        raise ValueError("Could not read that date")
+
+
 def post_pos_add(conn, body, app):
     pid = paper.open_position(conn, str(body["symbol"]), float(body["price"]), float(body["qty"]),
                               float(body["stop"]) if body.get("stop") else None,
-                              float(body["target"]) if body.get("target") else None, str(body.get("note", ""))[:200])
+                              float(body["target"]) if body.get("target") else None, str(body.get("note", ""))[:200],
+                              parse_when(body.get("bought")))
     return {"id": pid}
+
+
+def post_pos_delete(conn, body, app):
+    paper.delete_position(conn, int(body["id"]))
+    return {"ok": True}
 
 
 def post_pos_close(conn, body, app):
@@ -341,7 +366,7 @@ def post_pos_close(conn, body, app):
     price = float(body["price"]) if body.get("price") else (_price_of(conn, p["symbol"]) if p else None)
     if not price:
         raise ValueError("No price available; type the sell price")
-    pnl, pct = paper.close_position(conn, pid, price)
+    pnl, pct = paper.close_position(conn, pid, price, parse_when(body.get("sold")))
     return {"pnl": pnl, "pct": pct}
 
 
@@ -498,7 +523,7 @@ POST = {"/api/chat": post_chat, "/api/positions/add": post_pos_add, "/api/positi
         "/api/watch": post_watch, "/api/alerts/ack": post_ack, "/api/learning/train": post_train, "/api/learning/backfill": post_backfill,
         "/api/learning/approve": post_approve, "/api/learning/reject": post_reject,
         "/api/learning/rollback": post_rollback, "/api/backup": post_backup, "/api/settings": post_settings,
-        "/api/brain/opinion": post_brain_opinion, "/api/momentum/settings": post_momentum_settings, "/api/currency": post_currency, "/api/alarms/add": post_alarm_add, "/api/alarms/delete": post_alarm_delete}
+        "/api/brain/opinion": post_brain_opinion, "/api/momentum/settings": post_momentum_settings, "/api/currency": post_currency, "/api/alarms/add": post_alarm_add, "/api/alarms/delete": post_alarm_delete, "/api/alarms/clear": post_alarm_clear, "/api/positions/delete": post_pos_delete}
 
 
 class Handler(BaseHTTPRequestHandler):

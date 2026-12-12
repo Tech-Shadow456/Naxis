@@ -38,7 +38,17 @@ def add(conn, symbol, price, direction="auto", note=""):
 
 
 def remove(conn, alarm_id):
-    conn.execute("DELETE FROM price_alarms WHERE id=?", (int(alarm_id),))
+    """An active alarm is cancelled (and kept in the history); an alarm already in the history is deleted for good."""
+    a = conn.execute("SELECT status FROM price_alarms WHERE id=?", (int(alarm_id),)).fetchone()
+    if a and a["status"] == "active":
+        conn.execute("UPDATE price_alarms SET status='cancelled', triggered_ts=? WHERE id=?", (int(time.time()), int(alarm_id)))
+    else:
+        conn.execute("DELETE FROM price_alarms WHERE id=?", (int(alarm_id),))
+    conn.commit()
+
+
+def clear_history(conn):
+    conn.execute("DELETE FROM price_alarms WHERE status!='active'")
     conn.commit()
 
 
@@ -69,5 +79,6 @@ def listing(conn, symbol=None):
     q, args = "SELECT * FROM price_alarms", ()
     if symbol:
         q, args = q + " WHERE symbol=?", (symbol.upper(),)
-    rows = [dict(r) for r in conn.execute(q + " ORDER BY id DESC LIMIT 300", args)]
-    return {"active": [r for r in rows if r["status"] == "active"], "triggered": [r for r in rows if r["status"] != "active"][:30]}
+    rows = [dict(r) for r in conn.execute(q + " ORDER BY id DESC LIMIT 500", args)]
+    past = sorted((r for r in rows if r["status"] != "active"), key=lambda r: r["triggered_ts"] or r["created_ts"], reverse=True)
+    return {"active": [r for r in rows if r["status"] == "active"], "triggered": past[:30], "history": past[:200]}

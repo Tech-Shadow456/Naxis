@@ -18,7 +18,7 @@ All later commands are run inside `~/NAXIS`. If you open a new terminal, type `c
 ```
 python3 -m unittest discover -s tests
 ```
-Success ends with `OK` (about 145 tests).
+Success ends with `OK` (about 155 tests).
 
 ## 3. Stage 0: can this PC run the Brain?
 ```
@@ -254,3 +254,11 @@ NAXIS does not place real orders: it has no exchange keys and never trades. Use 
 
 ## 27. No terminal needed
 Phone app and PC program: just open them. Everything is set up from screens. For predictions, open **Learning**, press **1. Download history** (about a minute, once), then **2. Train and compare models**, then **Approve** a model that beats the baseline. Alerts, charts, order book, heatmap and price alarms work without any of that.
+
+## 28. One-screen layout, Portfolio, history and zoom
+- **No page scrolling:** Home, Coin, Market and Heatmap fit the screen on a phone (portrait) and on a PC. Long lists scroll inside their own box. Home and Coin use **tabs** (Momentum / Alerts / News / Assistant / Overview, and Order book / Alarms / Stats / Analysis / News). On the Coin page the chart fills the space; ✏️ shows or hides the drawing tools to give the chart more room.
+- **Coin card:** price, a small trend line, a **score ring** (NAXIS's 0-100 score for the coin) and quick facts (trend, RSI, volume, order-book split, 1-hour change), with 🔔 alarm, ☆ watch and 🧠 brain buttons.
+- **Portfolio page** (More, then Portfolio): add what you bought (coin, buy price, quantity, **the date you bought**, stop, target, note). It shows invested, value now, open profit/loss, realized profit/loss, total and win rate, a **profit and loss history curve**, a block **by asset**, and a full history table (open and closed). Press **Sell** on a row to record the sale, 🗑 twice to delete a mistake. All amounts follow the ₹ / $ button.
+- **Alarm history:** the Price alarms page keeps every alarm that was hit or cancelled, with a count and a Clear history button.
+- **Refresh button** (⟳ in the top bar): reloads the data now. More, then **Reload app** loads the newest version of the app itself.
+- **Zoom the whole app:** pinch with two fingers anywhere outside the chart, or use A− / A+ / Reset in the More sheet (75% to 135%). Your size is remembered. On the chart, two fingers still zoom the candles.

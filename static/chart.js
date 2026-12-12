@@ -27,12 +27,13 @@ const NChart = (() => {
   function create(host, opts) {
     const sym = opts.symbol;
     const st = Object.assign({tf: "5m", type: "candle", h: 340, grid: 1, col: COLORS[0]}, ls("naxis_chart2", {}));
+    if (st.tools === undefined) st.tools = window.innerWidth >= 700 ? 1 : 0;
     st.ind = Object.assign({vol: 1, ema: 0, vwap: 0, bb: 0, rsi: 0, macd: 0, atr: 0}, st.ind || {});
     const save = () => lsSet("naxis_chart2", st);
     let D = null, raw = null, L = null, raf = 0, tool = "cursor", sel = null, draft = null, scale = opts.scale || 1, live = null, lines = [], seq = 0, g = null, lastTap = 0, ptr = null, timer = 0;
     let dr = ls("naxis_draw:" + sym, []), temp = [], undo = [];
     const view = {count: 90, off: 0, cur: null, curY: null};
-    host.innerHTML = `<div class="ch-tf"><div class="ch-scroll" data-tfs></div><select class="chsel" data-type></select><button class="chip" data-ind>ƒx Indicators</button><button class="chip" data-full title="Full screen">⛶</button></div>
+    host.innerHTML = `<div class="ch-tf"><div class="ch-scroll" data-tfs></div><select class="chsel" data-type></select><button class="chip" data-tools title="Drawing tools">✏️</button><button class="chip" data-ind>ƒx</button><button class="chip" data-full title="Full screen">⛶</button></div>
       <div class="ch-indpanel" hidden></div>
       <div class="ch-tools ch-scroll"></div>
       <div class="ch-wrap"></div><div class="ch-tip muted">Tap the chart to read a candle.</div>
@@ -47,7 +48,7 @@ const NChart = (() => {
         `<span class="tsep"></span>` + COLORS.map(c => `<button class="sw2 ${st.col == c ? "on" : ""}" data-col="${c}" style="background:${c}" title="Colour"></button>`).join("") +
         `<span class="tsep"></span><button class="chip" data-a="undo" title="Undo">↶</button><button class="chip" data-a="del" title="Delete selected" ${sel ? "" : "disabled"}>🗑</button><button class="chip" data-a="clear" title="Remove all drawings">Clear</button>`;
       panel.innerHTML = INDS.map(([k, l]) => `<label><input type="checkbox" data-i="${k}" ${st.ind[k] ? "checked" : ""}> ${l}</label>`).join("") + `<label><input type="checkbox" data-i="grid" ${st.grid ? "checked" : ""}> Grid lines</label>`;
-      wrap.classList.toggle("drawing", tool != "cursor");
+      wrap.classList.toggle("drawing", tool != "cursor"); $q(".ch-tools").hidden = !st.tools && tool == "cursor";
     }
     host.addEventListener("click", e => {
       const b = e.target.closest("button"); if (!b) return;
@@ -57,6 +58,7 @@ const NChart = (() => {
       else if (b.dataset.a == "undo") { if (undo.length) { dr = JSON.parse(undo.pop()); sel = null; saveDraw(); bars(); sched(); } }
       else if (b.dataset.a == "del") removeSel();
       else if (b.dataset.a == "clear") { if (dr.length || temp.length) { snap(); dr = []; temp = []; sel = null; saveDraw(); bars(); sched(); } }
+      else if ("tools" in b.dataset) { st.tools = st.tools ? 0 : 1; save(); bars(); sched(); }
       else if ("ind" in b.dataset) panel.hidden = !panel.hidden;
       else if ("full" in b.dataset) { host.classList.toggle("ch-full"); document.body.classList.toggle("noscroll", host.classList.contains("ch-full")); sched(); }
     });
@@ -126,7 +128,7 @@ const NChart = (() => {
       const end = N - Math.round(view.off); return {N, count, start: end - count, end};
     };
     function prep(cv) {
-      const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+      const k = cv.getBoundingClientRect().width / (cv.clientWidth || 1) || 1, dpr = (window.devicePixelRatio || 1) * k, W = cv.clientWidth, H = cv.clientHeight; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
       const c = cv.getContext("2d"); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H); c.font = "11px system-ui,sans-serif"; return [c, W, H];
     }
     function polyline(c, arr, y, col, lw) {
@@ -258,7 +260,7 @@ const NChart = (() => {
       const want = ["main"].concat(subs());
       Object.keys(cvs).forEach(k => { if (!want.includes(k)) { cvs[k].remove(); delete cvs[k]; } });
       const full = host.classList.contains("ch-full");
-      let h = st.h; if (full) { const chrome = [".ch-tf", ".ch-tools", ".ch-tip"].reduce((s, q) => s + ($q(q) ? $q(q).offsetHeight : 0), 0); h = Math.max(200, window.innerHeight - chrome - subs().length * SUB_H - 40); }
+      let h = st.h; if (opts.fit && !full) h = Math.max(140, wrap.clientHeight - subs().length * SUB_H - 2); if (full) { const chrome = [".ch-tf", ".ch-tools", ".ch-tip"].reduce((s, q) => s + ($q(q) ? $q(q).offsetHeight : 0), 0); h = Math.max(200, window.innerHeight - chrome - subs().length * SUB_H - 40); }
       want.forEach(k => { if (!cvs[k]) { cvs[k] = document.createElement("canvas"); cvs[k].className = "ch-cv"; } cvs[k].style.height = (k == "main" ? h : SUB_H) + "px"; wrap.appendChild(cvs[k]); });
     }
     function tip() {
@@ -276,7 +278,7 @@ const NChart = (() => {
 
     // ---- hit testing and gestures ----------------------------------------------------------------------------------------
     const mainH = () => cvs.main ? cvs.main.clientHeight : 0;
-    const pt = e => { const r = wrap.getBoundingClientRect(); return {x: e.clientX - r.left, y: e.clientY - r.top}; };
+    const pt = e => { const r = wrap.getBoundingClientRect(), k = r.width / (wrap.clientWidth || 1) || 1; return {x: (e.clientX - r.left) / k, y: (e.clientY - r.top) / k}; };
     const dseg = (p, a, b) => { const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy || 1, t = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / l2, 0, 1); return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy); };
     function hit(p) {
       const list = dr.concat(temp);
@@ -342,7 +344,7 @@ const NChart = (() => {
     }
     // pinch (two fingers)
     let pinch = null;
-    const two = t => ({dx: Math.abs(t[0].clientX - t[1].clientX), dy: Math.abs(t[0].clientY - t[1].clientY), cx: (t[0].clientX + t[1].clientX) / 2 - wrap.getBoundingClientRect().left});
+    const two = t => ({dx: Math.abs(t[0].clientX - t[1].clientX), dy: Math.abs(t[0].clientY - t[1].clientY), cx: ((t[0].clientX + t[1].clientX) / 2 - wrap.getBoundingClientRect().left) / ((wrap.getBoundingClientRect().width / (wrap.clientWidth || 1)) || 1)});
     function zoomAround(c0, s0, nc, frac) { if (!D || !D.n) return; const center = s0 + frac * c0; nc = clamp(nc, Math.min(10, D.n), D.n); view.count = nc; view.off = D.n - (center - frac * nc + nc); }
     wrap.addEventListener("touchstart", e => {
       if (!D || !D.n || !L) return;
@@ -352,7 +354,7 @@ const NChart = (() => {
     wrap.addEventListener("touchmove", e => {
       if (!D || !D.n || !L) return;
       if (pinch && e.touches.length == 2) { e.preventDefault(); const t = two(e.touches);
-        if (pinch.mode == "h") zoomAround(pinch.c0, pinch.s0, pinch.c0 * pinch.dx0 / Math.max(t.dx, 12), clamp(t.cx / (L.W - R), 0, 1)); else st.h = clamp(Math.round(pinch.h0 * Math.max(t.dy, 12) / pinch.dy0), 200, 760); sched(); }
+        if (pinch.mode == "h") zoomAround(pinch.c0, pinch.s0, pinch.c0 * pinch.dx0 / Math.max(t.dx, 12), clamp(t.cx / (L.W - R), 0, 1)); else if (!opts.fit) st.h = clamp(Math.round(pinch.h0 * Math.max(t.dy, 12) / pinch.dy0), 200, 760); sched(); }
       else if (g && e.touches.length == 1) { const p = pt(e.touches[0]); if (g.kind != "pan" || Math.abs(p.x - g.x0) > 6) e.preventDefault(); move(p); }
     }, {passive: false});
     wrap.addEventListener("touchend", e => {
@@ -367,6 +369,7 @@ const NChart = (() => {
     wrap.addEventListener("wheel", e => { if (!D || !D.n || !L) return; e.preventDefault(); zoomAround(L.count, L.start, L.count * (e.deltaY > 0 ? 1.15 : .87), clamp(pt(e).x / (L.W - R), 0, 1)); sched(); }, {passive: false});
     const onResize = () => { if (!host.isConnected) window.removeEventListener("resize", onResize); else sched(); };
     window.addEventListener("resize", onResize);
+    if (window.ResizeObserver) new ResizeObserver(() => sched()).observe(wrap);
     new MutationObserver(() => sched()).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});   // redraw when the theme changes
 
     bars(); sync(); load(true);

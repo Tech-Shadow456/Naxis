@@ -11,7 +11,17 @@ def net_pnl(entry, price, qty):
     return got - cost, (got - cost) / cost * 100.0
 
 
-def open_position(conn, symbol, entry, qty, stop_price=None, target_price=None, note=""):
+def when(ts, now):
+    """Optional date given by the user (unix seconds). Must be a real past time."""
+    if ts in (None, ""):
+        return now
+    ts = int(ts)
+    if ts > now + 60 or ts < 1_400_000_000:
+        raise ValueError("The date must be in the past")
+    return ts
+
+
+def open_position(conn, symbol, entry, qty, stop_price=None, target_price=None, note="", opened_ts=None):
     symbol = symbol.upper().strip()
     if not (symbol.endswith("USDT") or symbol.endswith("INR")):
         raise ValueError("Coin must end with USDT or INR, for example SOLUSDT")
@@ -21,7 +31,7 @@ def open_position(conn, symbol, entry, qty, stop_price=None, target_price=None, 
     target = target_price or entry * (1 + config.UP_PCT)
     if not stop < entry < target:
         raise ValueError("Stop must be below the buy price and target above it")
-    now = int(time.time())
+    now = when(opened_ts, int(time.time()))
     cur = conn.execute("INSERT INTO paper_positions(symbol,entry_price,qty,stop_price,target_price,opened_ts,peak,note) "
                        "VALUES(?,?,?,?,?,?,?,?)", (symbol, entry, qty, stop, target, now, entry, note))
     conn.execute("INSERT INTO paper_trades(position_id,ts,side,price,qty,fee,pnl) VALUES(?,?,?,?,?,?,?)",
@@ -30,12 +40,20 @@ def open_position(conn, symbol, entry, qty, stop_price=None, target_price=None, 
     return cur.lastrowid
 
 
-def close_position(conn, pid, price):
+def delete_position(conn, pid):
+    conn.execute("DELETE FROM paper_trades WHERE position_id=?", (int(pid),))
+    conn.execute("DELETE FROM paper_positions WHERE id=?", (int(pid),))
+    conn.commit()
+
+
+def close_position(conn, pid, price, closed_ts=None):
     p = conn.execute("SELECT * FROM paper_positions WHERE id=? AND status='open'", (pid,)).fetchone()
     if not p:
         raise ValueError("No open position with that id")
     pnl, pct = net_pnl(p["entry_price"], price, p["qty"])
-    now = int(time.time())
+    now = when(closed_ts, int(time.time()))
+    if now < p["opened_ts"]:
+        raise ValueError("The sell date cannot be before the buy date")
     conn.execute("UPDATE paper_positions SET status='closed', closed_ts=?, exit_price=? WHERE id=?", (now, price, pid))
     conn.execute("INSERT INTO paper_trades(position_id,ts,side,price,qty,fee,pnl) VALUES(?,?,?,?,?,?,?)",
                  (pid, now, "SELL", price, p["qty"], price * p["qty"] * config.SELL_COST, pnl))
