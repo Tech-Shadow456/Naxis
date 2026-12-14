@@ -8,15 +8,28 @@ from . import currency, db
 MAX_PER_COIN, MAX_TOTAL = 20, 200
 
 
-def add(conn, symbol, price, direction="auto", note=""):
+def add(conn, symbol, price, direction="auto", note="", kind="level", param=None):
     symbol = symbol.upper().strip()
-    price = float(price)
-    if price <= 0:
+    price = float(price or 0)
+    if price <= 0 and kind in ("level", "hold"):
         raise ValueError("The alarm price must be above zero.")
     row = conn.execute("SELECT price FROM market_latest WHERE symbol=?", (symbol,)).fetchone()
     if not row or not row["price"]:
         raise ValueError("No live price for this coin yet, so an alarm cannot be set.")
     cur = row["price"]
+    if kind not in ("level", "hold", "move", "trail"):
+        raise ValueError("Unknown alarm type")
+    if kind in ("move", "trail"):                                  # needs only a percentage, measured from the price now
+        pc = float(param or 0)
+        if not 0.1 <= pc <= 90:
+            raise ValueError("The percentage must be between 0.1 and 90")
+        ref_price = cur * (1 + pc / 100) if kind == "move" else cur * (1 - pc / 100)
+        cid = conn.execute("INSERT INTO price_alarms(symbol,price,direction,base_price,created_ts,note,kind,param,peak) VALUES(?,?,?,?,?,?,?,?,?)",
+                           (symbol, ref_price, "either" if kind == "move" else "below", cur, int(time.time()), (note or "")[:80], kind, pc, cur)).lastrowid
+        conn.commit()
+        return {"id": cid, "direction": "either" if kind == "move" else "below", "price": ref_price, "current": cur, "kind": kind}
+    if kind == "hold" and not 1 <= float(param or 0) <= 1440:
+        raise ValueError("Hold time must be between 1 and 1440 minutes")
     if direction == "auto":
         if price == cur:
             raise ValueError("That is the current price. Pick a higher or lower price.")
@@ -31,10 +44,10 @@ def add(conn, symbol, price, direction="auto", note=""):
         raise ValueError(f"You already have {MAX_PER_COIN} active alarms on {symbol}.")
     if conn.execute("SELECT COUNT(*) FROM price_alarms WHERE status='active'").fetchone()[0] >= MAX_TOTAL:
         raise ValueError(f"You already have {MAX_TOTAL} active alarms.")
-    cid = conn.execute("INSERT INTO price_alarms(symbol,price,direction,base_price,created_ts,note) VALUES(?,?,?,?,?,?)",
-                       (symbol, price, direction, cur, int(time.time()), (note or "")[:80])).lastrowid
+    cid = conn.execute("INSERT INTO price_alarms(symbol,price,direction,base_price,created_ts,note,kind,param) VALUES(?,?,?,?,?,?,?,?)",
+                       (symbol, price, direction, cur, int(time.time()), (note or "")[:80], kind, float(param) if param else None)).lastrowid
     conn.commit()
-    return {"id": cid, "direction": direction, "price": price, "current": cur}
+    return {"id": cid, "direction": direction, "price": price, "current": cur, "kind": kind}
 
 
 def remove(conn, alarm_id):
@@ -52,26 +65,52 @@ def clear_history(conn):
     conn.commit()
 
 
+def _fire(conn, a, p, now, title, detail):
+    conn.execute("UPDATE price_alarms SET status='triggered', triggered_ts=?, triggered_price=? WHERE id=?", (now, p, a["id"]))
+    db.add_alert(conn, "high", "alarm", a["symbol"], title, detail + (f" Note: {a['note']}." if a["note"] else ""), ref=f"alarm:{a['id']}")
+
+
 def check(conn, prices, now=None):
-    """prices: {symbol: latest price}. Returns the alarms that fired."""
+    """prices: {symbol: latest price}. Returns the alarms that fired. Types: level (reach a price), hold (stay beyond a price for N minutes),
+    move (moves X% either way from the price when set), trail (falls X% from its highest price since the alarm was set)."""
     now = int(now or time.time())
     fired = []
+    pt = lambda a, v: currency.price_text(conn, a["symbol"], v)
     for a in conn.execute("SELECT * FROM price_alarms WHERE status='active'").fetchall():
         p = prices.get(a["symbol"])
         if not p:
             continue
-        hit = p >= a["price"] if a["direction"] == "above" else p <= a["price"]
-        if not hit:
-            continue
-        conn.execute("UPDATE price_alarms SET status='triggered', triggered_ts=?, triggered_price=? WHERE id=?", (now, p, a["id"]))
-        word = "rose to" if a["direction"] == "above" else "fell to"
-        db.add_alert(conn, "high", "alarm", a["symbol"], f"🔔 {a['symbol']} {word} {currency.price_text(conn, a['symbol'], a['price'])}",
-                     f"Your price alarm was hit. Price now {currency.price_text(conn, a['symbol'], p)} "
-                     f"(alarm {currency.price_text(conn, a['symbol'], a['price'])}, set when the price was {currency.price_text(conn, a['symbol'], a['base_price'])})."
-                     + (f" Note: {a['note']}." if a["note"] else ""), ref=f"alarm:{a['id']}")
-        fired.append(a["id"])
-    if fired:
-        conn.commit()
+        kind = a["kind"] or "level"
+        if kind == "level":
+            hit = p >= a["price"] if a["direction"] == "above" else p <= a["price"]
+            if hit:
+                word = "rose to" if a["direction"] == "above" else "fell to"
+                _fire(conn, a, p, now, f"🔔 {a['symbol']} {word} {pt(a, a['price'])}", f"Your price alarm was hit. Price now {pt(a, p)} (alarm {pt(a, a['price'])}, set when the price was {pt(a, a['base_price'])}).")
+                fired.append(a["id"])
+        elif kind == "hold":
+            beyond = p >= a["price"] if a["direction"] == "above" else p <= a["price"]
+            if not beyond:
+                if a["since_ts"]:
+                    conn.execute("UPDATE price_alarms SET since_ts=NULL WHERE id=?", (a["id"],))
+            elif not a["since_ts"]:
+                conn.execute("UPDATE price_alarms SET since_ts=? WHERE id=?", (now, a["id"]))
+            elif now - a["since_ts"] >= a["param"] * 60:
+                word = "stayed above" if a["direction"] == "above" else "stayed below"
+                _fire(conn, a, p, now, f"🔔 {a['symbol']} {word} {pt(a, a['price'])} for {a['param']:g} min", f"Price now {pt(a, p)}. A close beyond the level that holds is stronger than a quick spike.")
+                fired.append(a["id"])
+        elif kind == "move":
+            ch = (p / a["base_price"] - 1) * 100
+            if abs(ch) >= a["param"]:
+                _fire(conn, a, p, now, f"🔔 {a['symbol']} moved {ch:+.1f}% since you set the alarm", f"Price now {pt(a, p)} (was {pt(a, a['base_price'])}).")
+                fired.append(a["id"])
+        elif kind == "trail":
+            peak = max(a["peak"] or a["base_price"], p)
+            if peak != a["peak"]:
+                conn.execute("UPDATE price_alarms SET peak=?, price=? WHERE id=?", (peak, peak * (1 - a["param"] / 100), a["id"]))
+            if p <= peak * (1 - a["param"] / 100):
+                _fire(conn, a, p, now, f"🔔 {a['symbol']} fell {a['param']:g}% from its high {pt(a, peak)}", f"Price now {pt(a, p)}. Your trailing alarm is hit: a common point to protect profit.")
+                fired.append(a["id"])
+    conn.commit()
     return fired
 
 

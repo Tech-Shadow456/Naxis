@@ -11,7 +11,7 @@ test used for predictions, so you can see which rule really works.
 import time
 from collections import deque
 
-from . import config, currency, db, market
+from . import autopaper, config, currency, db, market
 
 # key, label, window in seconds, settings key
 RULES = [("spike", "1 min", 60, "spike_1m"), ("m5", "5 min", 300, "gain_5m"),
@@ -228,6 +228,10 @@ class Detector:
         conn.execute("INSERT INTO momentum_signals(ts,symbol,rule,gain,entry_price,risky,risk_note) VALUES(?,?,?,?,?,?,?)",
                      (now, sym, m["rule"], m["gain"], price, 1 if risks else 0, "; ".join(risks) or None))
         conn.commit()
+        try:
+            autopaper.on_signal(conn, sym, price, "momentum", now, risky=bool(risks))
+        except Exception as e:                                   # the auto account must never break alerts
+            db.add_issue(conn, "autopaper", e)
         return {"symbol": sym, "rule": m["rule"], "gain": m["gain"], "price": price, "alert_id": aid, "risky": bool(risks)}
 
     # ---- judging: did it reach +4% before -2% within 60 minutes? ----------------------------------

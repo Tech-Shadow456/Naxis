@@ -9,7 +9,7 @@ const NChart = (() => {
   const TOOLS = [["cursor", "↖", "Select / move"], ["trend", "╱", "Trend line"], ["hline", "━", "Horizontal line"], ["vline", "┃", "Vertical line"],
     ["rect", "▭", "Rectangle"], ["fib", "Fib", "Fibonacci retracement"], ["text", "T", "Text note"], ["measure", "↔", "Measure"], ["alarm", "🔔", "Tap a price to set an alarm"]];
   const COLORS = ["#f5a623", "#1a8fd8", "#8e5cf0", "#22b573", "#ef4a5b", "#64748b"];
-  const INDS = [["vol", "Volume"], ["ema", "EMA 9 / 21 / 50"], ["vwap", "VWAP"], ["bb", "Bollinger Bands"], ["rsi", "RSI 14"], ["macd", "MACD"], ["atr", "ATR 14"]];
+  const INDS = [["zones", "Liquidity zones + sweeps"], ["vol", "Volume"], ["ema", "EMA 9 / 21 / 50"], ["vwap", "VWAP"], ["bb", "Bollinger Bands"], ["rsi", "RSI 14"], ["macd", "MACD"], ["atr", "ATR 14"], ["cvd", "Volume delta (CVD)"]];
   const IC = {ema9: "#e0a000", ema21: "#8e5cf0", ema50: "#1a8fd8", vwap: "#f07f1a", bb: "#7a88a8", rsi: "#1a8fd8", macd: "#1a8fd8", sig: "#f07f1a", atr: "#a45fd0"};
   const FIB = [0, .236, .382, .5, .618, .786, 1];
   const R = 64, SUB_H = 96;
@@ -28,9 +28,9 @@ const NChart = (() => {
     const sym = opts.symbol;
     const st = Object.assign({tf: "5m", type: "candle", h: 340, grid: 1, col: COLORS[0]}, ls("naxis_chart2", {}));
     if (st.tools === undefined) st.tools = window.innerWidth >= 700 ? 1 : 0;
-    st.ind = Object.assign({vol: 1, ema: 0, vwap: 0, bb: 0, rsi: 0, macd: 0, atr: 0}, st.ind || {});
+    st.ind = Object.assign({zones: 1, vol: 1, ema: 0, vwap: 0, bb: 0, rsi: 0, macd: 0, atr: 0, cvd: 0}, st.ind || {});
     const save = () => lsSet("naxis_chart2", st);
-    let D = null, raw = null, L = null, raf = 0, tool = "cursor", sel = null, draft = null, scale = opts.scale || 1, live = null, lines = [], seq = 0, g = null, lastTap = 0, ptr = null, timer = 0;
+    let ZN = null, FL = null, D = null, raw = null, L = null, raf = 0, tool = "cursor", sel = null, draft = null, scale = opts.scale || 1, live = null, lines = [], seq = 0, g = null, lastTap = 0, ptr = null, timer = 0;
     let dr = ls("naxis_draw:" + sym, []), temp = [], undo = [];
     const view = {count: 90, off: 0, cur: null, curY: null};
     host.innerHTML = `<div class="ch-tf"><div class="ch-scroll" data-tfs></div><select class="chsel" data-type></select><button class="chip" data-tools title="Drawing tools">✏️</button><button class="chip" data-ind>ƒx</button><button class="chip" data-full title="Full screen">⛶</button></div>
@@ -188,6 +188,12 @@ const NChart = (() => {
       if (st.ind.bb) items.push(["Bollinger 20,2", IC.bb]);
       legend(c, items);
       lines.forEach(ln => { const p = ln.price * scale; if (p < lo || p > hi) return; c.strokeStyle = ln.color; c.setLineDash([5, 4]); c.beginPath(); c.moveTo(0, y(p)); c.lineTo(W - R, y(p)); c.stroke(); c.setLineDash([]); c.fillStyle = ln.color; c.fillText(ln.label, 6, y(p) - 3); tag(c, fmt(p), W - R, y(p), ln.color, "#fff"); });
+      if (st.ind.zones && ZN) {
+        (ZN.zones || []).slice(0, 8).forEach(z => { const p = z.price * scale; if (p < lo || p > hi) return; const col = z.side == "support" ? TH.up : TH.dn;
+          c.strokeStyle = col; c.globalAlpha = .55; c.setLineDash([2, 4]); c.beginPath(); c.moveTo(0, y(p)); c.lineTo(W - R, y(p)); c.stroke(); c.setLineDash([]); c.globalAlpha = 1;
+          c.fillStyle = col; c.textAlign = "right"; c.fillText(z.label, W - R - 4, y(p) - 3); c.textAlign = "left"; });
+        (ZN.sweeps || []).forEach(sw => { const i = idxOfT(sw.ts); if (i < L.start || i >= L.end) return; const x = L.x(Math.round(i)), bull = sw.side == "bull", yy = bull ? y(D.l[Math.round(i)]) + 11 : y(D.h[Math.round(i)]) - 11;
+          c.fillStyle = bull ? TH.up : TH.dn; c.beginPath(); if (bull) { c.moveTo(x, yy - 7); c.lineTo(x - 6, yy + 3); c.lineTo(x + 6, yy + 3); } else { c.moveTo(x, yy + 7); c.lineTo(x - 6, yy - 3); c.lineTo(x + 6, yy - 3); } c.closePath(); c.fill(); }); }
       drawShapes(c, W, TH);
       const lc = D.c[D.n - 1], lcol = lc >= D.o[D.n - 1] ? TH.up : TH.dn, ly = clamp(y(lc), T, ph);
       c.strokeStyle = lcol; c.globalAlpha = .5; c.setLineDash([2, 3]); c.beginPath(); c.moveTo(0, ly); c.lineTo(W - R, ly); c.stroke(); c.setLineDash([]); c.globalAlpha = 1;
@@ -253,9 +259,20 @@ const NChart = (() => {
         if (mn == Infinity) { legend(c, [["ATR 14: not enough candles yet", TH.txt]]); return; }
         const pad = (mx - mn) * .1 || mx * .1 || 1, y = v => T + (mx + pad - v) / (mx - mn + 2 * pad) * h; c.fillStyle = TH.txt; c.fillText(fmt(mx), W - R + 6, T + 8); c.fillText(fmt(mn), W - R + 6, H - 6);
         polyline(c, a, y, IC.atr, 1.5); legend(c, [["ATR 14  " + fmt(a[i0]) + (a[i0] ? "  (" + (a[i0] / D.c[i0] * 100).toFixed(2) + "% per candle)" : ""), IC.atr]]);
+      } else if (k == "cvd") {
+        const f = FL; if (!f || !f.cvd || f.cvd.length < 2) { legend(c, [["Volume delta: collecting real trades... open the Order flow tab to start watching this coin", TH.txt]]); return; }
+        const pts = f.cvd.map(([m, v]) => [idxOfT(m), v * scale]).filter(p => p[0] >= L.start - 2 && p[0] <= L.end + 1);
+        if (pts.length < 2) { legend(c, [["Volume delta: not enough trades in this view yet", TH.txt]]); return; }
+        let mn = Math.min(...pts.map(p => p[1])), mx = Math.max(...pts.map(p => p[1])); const pad = (mx - mn) * .1 || Math.abs(mx) * .1 || 1, y = v => T + (mx + pad - v) / (mx - mn + 2 * pad) * h;
+        if (D.sec == 300 && f.candle_delta) { const dm = Math.max(1e-9, ...f.candle_delta.map(d => Math.abs(d[1]) * scale)); c.globalAlpha = .5;
+          f.candle_delta.forEach(d => { const i = idxOfT(d[0]); if (i < L.start || i >= L.end) return; const bh = Math.abs(d[1]) * scale / dm * h * .45; c.fillStyle = d[1] >= 0 ? TH.up : TH.dn; c.fillRect(L.x(Math.round(i)) - L.w * .3, d[1] >= 0 ? H - 4 - bh : H - 4 - bh, Math.max(1, L.w * .6), bh); }); c.globalAlpha = 1; }
+        c.beginPath(); pts.forEach((p, i) => { const x = L.x(p[0]); i ? c.lineTo(x, y(p[1])) : c.moveTo(x, y(p[1])); }); c.strokeStyle = IC.macd; c.lineWidth = 1.6; c.stroke(); c.lineWidth = 1;
+        c.fillStyle = TH.txt; c.fillText(fmt(mx), W - R + 6, T + 8); c.fillText(fmt(mn), W - R + 6, H - 6);
+        const last = pts[pts.length - 1][1]; legend(c, [["CVD (net buying)  " + (last >= 0 ? "+" : "") + fmt(last) + (last >= pts[0][1] ? "  buyers gaining" : "  sellers gaining"), IC.macd]]);
       }
     }
-    const subs = () => ["rsi", "macd", "atr"].filter(k => st.ind[k]);
+    const subs0 = 0;
+    const subs = () => ["rsi", "macd", "atr", "cvd"].filter(k => st.ind[k]);
     function sync() {
       const want = ["main"].concat(subs());
       Object.keys(cvs).forEach(k => { if (!want.includes(k)) { cvs[k].remove(); delete cvs[k]; } });
@@ -377,6 +394,8 @@ const NChart = (() => {
       setLive(p) { live = p; if (D && D.n) { process(raw); sched(); } },
       setScale(k) { if (k != scale) { scale = k; if (raw) { process(raw); sched(); } } },
       setLines(a) { lines = a || []; sched(); },
+      setZones(z) { ZN = z; sched(); },
+      setFlow(f) { FL = f; sched(); },
       reload() { load(true); },
     };
   }

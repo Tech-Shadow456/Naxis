@@ -7,7 +7,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import alarms, assistant, backup, brain, config, currency, db, evaluator, learning, market, momentum, news, orderbook, paper, scanner
+from . import agent, alarms, autopaper, backtest, calib, context, events, journal, risk, scan, setup, summary as summary_mod, telegram, tradebook, walls, zones, tax, assistant, backup, brain, config, currency, db, evaluator, learning, market, momentum, news, orderbook, paper, scanner
 from .indicators import rsi as rsi_fn, sma, ema_series, vwap_series, atr_series, macd_series, boll_series
 
 
@@ -126,7 +126,8 @@ def api_alarms(conn, qs, app):
 
 
 def post_alarm_add(conn, body, app):
-    return alarms.add(conn, str(body.get("symbol", "")), body.get("price"), str(body.get("direction", "auto")), str(body.get("note", "")))
+    return alarms.add(conn, str(body.get("symbol", "")), body.get("price") or 1, str(body.get("direction", "auto")), str(body.get("note", "")),
+                      str(body.get("kind", "level")), body.get("param"))
 
 
 def post_alarm_clear(conn, body, app):
@@ -139,8 +140,221 @@ def post_alarm_delete(conn, body, app):
     return {"ok": True}
 
 
+def api_tax(conn, qs, app):
+    return tax.report(conn, (qs.get("fy", [""])[0]) or None)
+
+
+def post_tax_settings(conn, body, app):
+    return {"settings": tax.save_settings(conn, body)}
+
+
+def _det(app):
+    return getattr(getattr(app, "monitor", None), "momentum", None)
+
+
+def api_zones(conn, qs, app):
+    sym = (qs.get("symbol", [""])[0]).upper()
+    rows = [tuple(r) for r in conn.execute("SELECT ts,open,high,low,close,volume FROM candles WHERE symbol=? AND interval='5m' ORDER BY ts DESC LIMIT 400", (sym,)).fetchall()[::-1]]
+    if len(rows) < 40:
+        return {"zones": [], "sweeps": [], "note": "Not enough candles yet for liquidity zones."}
+    return zones.analyze(rows, int(time.time()))
+
+
+def api_flow(conn, qs, app):
+    sym = (qs.get("symbol", [""])[0]).upper()
+    mon, now, note = getattr(app, "monitor", None), int(time.time()), None
+    if mon and getattr(mon, "client", None):
+        mon.extra_watch[sym] = now + 900                                   # keep watching this coin while you look at it
+        have = conn.execute("SELECT MAX(minute) FROM trade_flow WHERE symbol=?", (sym,)).fetchone()[0]
+        if not have or now - have > 120:
+            try:
+                mon.flow_one(conn, sym, now, True)
+            except Exception as e:
+                note = f"Trade data is not available for this coin right now ({str(e)[:80]})."
+    elif not mon:
+        note = "Order flow needs NAXIS running with its live connection."
+    ev = lambda kind, n: [dict(r) for r in conn.execute("SELECT ts,text,ref FROM events WHERE symbol=? AND kind=? ORDER BY id DESC LIMIT ?", (sym, kind, n))]
+    book = (getattr(mon, "live_book", {}) or {}).get(sym) if mon else None
+    an = book[1] if book and book[1].get("ok") else None
+    return {"symbol": sym, "note": note, "d5": tradebook.delta(conn, sym, 5, now), "d15": tradebook.delta(conn, sym, 15, now), "d60": tradebook.delta(conn, sym, 60, now),
+            "cvd": tradebook.cvd_series(conn, sym, 120, now), "candle_delta": tradebook.candle_delta(conn, sym, 300, 48, now), "large": ev("largetrade", 12), "wall_events": ev("wall", 12),
+            "fake_walls_3h": walls.fake_wall_count(conn, sym, 3, now),
+            "book": {"verdict": an["verdict"], "buy_share": an["buy_share"], "liquidity": an["liquidity"], "spread": an["spread_pct"], "age": now - book[0]} if an else None}
+
+
+def api_setup(conn, qs, app):
+    return setup.assess(conn, (qs.get("symbol", [""])[0]).upper(), _det(app))
+
+
+def api_setups(conn, qs, app):
+    mon = getattr(app, "monitor", None)
+    board = getattr(mon, "board", None) if mon else None
+    return {"rows": board or setup.board(conn, _det(app), 20), "mood": context.mood(conn)}
+
+
+def api_context(conn, qs, app):
+    return context.mood(conn)
+
+
+def api_guard(conn, qs, app):
+    return risk.status(conn)
+
+
+def post_guard(conn, body, app):
+    risk.save_settings(conn, body)
+    return risk.status(conn)
+
+
+def api_journal(conn, qs, app):
+    return journal.stats(conn)
+
+
+def post_journal(conn, body, app):
+    journal.set_entry(conn, body["id"], str(body.get("tag", "")), str(body.get("note", "")), body.get("rating"))
+    return {"ok": True}
+
+
+def api_calibration(conn, qs, app):
+    return calib.calibration(conn, (qs.get("source", ["model"])[0]) or "model")
+
+
+def api_scan(conn, qs, app):
+    import json as _json
+    try:
+        conds = _json.loads((qs.get("conds", ["[]"])[0]) or "[]")
+    except ValueError:
+        raise ValueError("Could not read the filter")
+    return {"rows": scan.matches(conn, conds, _det(app)), "fields": scan.FIELDS}
+
+
+def api_filters(conn, qs, app):
+    return {"rows": scan.listing(conn), "fields": scan.FIELDS}
+
+
+def post_filter_add(conn, body, app):
+    return {"id": scan.save(conn, str(body.get("name", "")), body.get("conds") or [], bool(body.get("alert")))}
+
+
+def post_filter_delete(conn, body, app):
+    scan.delete(conn, body["id"])
+    return {"ok": True}
+
+
+def post_filter_alert(conn, body, app):
+    scan.toggle_alert(conn, body["id"], bool(body.get("on")))
+    return {"ok": True}
+
+
+def api_backtest(conn, qs, app):
+    g = lambda k, d: (qs.get(k, [d])[0]) or d
+    return backtest.run(conn, g("strategy", "momentum"), {"gain": float(g("gain", 2)), "window": int(g("window", 5))}, int(g("coins", 30)))
+
+
+def api_auto(conn, qs, app):
+    return autopaper.summary(conn)
+
+
+def post_auto(conn, body, app):
+    autopaper.save_settings(conn, body)
+    return autopaper.summary(conn)
+
+
+def api_events(conn, qs, app):
+    kinds = [k for k in (qs.get("kinds", [""])[0]).split(",") if k]
+    return {"rows": events.recent(conn, 80, kinds or None)}
+
+
+PREF_KEYS = {"quiet_start": "time", "quiet_end": "time", "muted_coins": "text", "summary_time": "time", "tg_token": "text", "tg_chat": "text", "tg_kinds": "text"}
+
+
+def api_prefs(conn, qs, app):
+    out = {k: db.get_setting(conn, k, "") for k in PREF_KEYS if k != "tg_token"}
+    out["tg_has_token"] = bool(db.get_setting(conn, "tg_token", ""))
+    out["tg_error"] = db.get_setting(conn, "tg_error", "")
+    out["quiet_now"] = db.in_quiet_hours(conn)
+    return out
+
+
+def post_prefs(conn, body, app):
+    import re as _re
+    for k, kind in PREF_KEYS.items():
+        if k not in body:
+            continue
+        v = str(body[k]).strip()
+        if kind == "time" and v and not _re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
+            raise ValueError(f"{k} must look like 22:30")
+        if k == "tg_token" and not v:
+            continue                                                       # an empty token box means: keep the saved one
+        db.set_setting(conn, k, v[:200])
+    return api_prefs(conn, {}, app)
+
+
+def post_tg_test(conn, body, app):
+    if not telegram.configured(conn):
+        raise ValueError("Fill in the Telegram token and chat id first.")
+    try:
+        telegram.send(conn, "✅ NAXIS test message: Telegram is connected.")
+    except Exception as e:
+        raise ValueError("Telegram did not accept it: " + str(e)[:100])
+    return {"ok": True}
+
+
+def api_compare(conn, qs, app):
+    syms = [x.strip().upper() for x in (qs.get("symbols", [""])[0]).split(",") if x.strip()][:4]
+    def closes(sym):
+        return {r[0]: r[1] for r in conn.execute("SELECT ts,close FROM candles WHERE symbol=? AND interval='5m' ORDER BY ts DESC LIMIT 288", (sym,))}
+    btc = closes("BTCUSDT")
+    out = []
+    for s in syms:
+        c = closes(s)
+        ts = sorted(c)
+        if len(ts) < 20:
+            out.append({"symbol": s, "series": [], "corr_btc": None, "note": "Not enough candles"})
+            continue
+        base = c[ts[0]]
+        series = [[t, (c[t] / base - 1) * 100] for t in ts]
+        common = [t for t in ts if t in btc]
+        a = [c[common[i]] / c[common[i - 1]] - 1 for i in range(1, len(common))]
+        b = [btc[common[i]] / btc[common[i - 1]] - 1 for i in range(1, len(common))]
+        corr = None
+        if len(a) >= 20:
+            ma, mb = sum(a) / len(a), sum(b) / len(b)
+            va, vb = sum((x - ma) ** 2 for x in a), sum((x - mb) ** 2 for x in b)
+            corr = sum((x - ma) * (y - mb) for x, y in zip(a, b)) / ((va * vb) ** 0.5) if va > 0 and vb > 0 else None
+        out.append({"symbol": s, "series": series, "corr_btc": corr, "change": series[-1][1]})
+    return {"rows": out}
+
+
+def api_agent(conn, qs, app):
+    return agent.summary(conn)
+
+
+def post_agent_settings(conn, body, app):
+    agent.save_settings(conn, body)
+    return agent.summary(conn)
+
+
+def post_agent_approve(conn, body, app):
+    agent.approve(conn)
+    return agent.summary(conn)
+
+
+def post_agent_revoke(conn, body, app):
+    agent.revoke(conn)
+    return agent.summary(conn)
+
+
+def post_agent_resume(conn, body, app):
+    agent.resume(conn)
+    return agent.summary(conn)
+
+
+def post_agent_followed(conn, body, app):
+    return {"id": agent.followed(conn, body["id"])}
+
+
 def api_rate(conn, qs, app):
-    return {"rate": currency.rate(conn), "mode": currency.mode(conn), "source": "USDT/INR price from CoinDCX market data"}
+    return {"rate": currency.rate(conn), "mode": currency.mode(conn), "buy_cost": config.BUY_COST, "sell_cost": config.SELL_COST, "source": "USDT/INR price from CoinDCX market data"}
 
 
 def post_currency(conn, body, app):
@@ -311,7 +525,7 @@ def api_home(conn, qs, app):
     heat = [dict(r) for r in conn.execute("SELECT symbol,change_24h FROM market_latest WHERE symbol LIKE '%USDT' AND price>0 "
                                           "ORDER BY volume_quote DESC LIMIT 40")]
     recent = [dict(r) for r in conn.execute("SELECT ts,symbol,rule,gain,risky,outcome FROM momentum_signals ORDER BY id DESC LIMIT 8")]
-    return {"pulse": pulse, "heat": heat, "momentum_recent": recent, "gainers": [dict(r) for r in liquid[:5]], "losers": [dict(r) for r in liquid[::-1][:5]],
+    return {"mood": context.mood(conn, now), "pulse": pulse, "heat": heat, "momentum_recent": recent, "gainers": [dict(r) for r in liquid[:5]], "losers": [dict(r) for r in liquid[::-1][:5]],
             "positions": pv, "pnl_total": sum(p["pnl"] for p in pv),
             "alerts": api_alerts(conn, {"unacked": ["1"]}, app)["rows"][:5], "news": news.latest_news(conn, 6),
             "accuracy": api_accuracy(conn, qs, app)["model"], "coins": conn.execute("SELECT COUNT(*) FROM market_latest").fetchone()[0]}
@@ -320,7 +534,10 @@ def api_home(conn, qs, app):
 GET = {"/api/health": api_health, "/api/market": api_market, "/api/coin": api_coin, "/api/positions": api_positions,
        "/api/predictions": api_predictions, "/api/accuracy": api_accuracy, "/api/news": api_news,
        "/api/alerts": api_alerts, "/api/learning": api_learning, "/api/settings": api_settings,
-       "/api/chat": api_chat, "/api/home": api_home, "/api/momentum": api_momentum, "/api/orderbook": api_orderbook, "/api/chart": api_chart, "/api/rate": api_rate, "/api/alarms": api_alarms}
+       "/api/chat": api_chat, "/api/home": api_home, "/api/momentum": api_momentum, "/api/orderbook": api_orderbook, "/api/chart": api_chart, "/api/rate": api_rate, "/api/alarms": api_alarms, "/api/tax": api_tax,
+       "/api/zones": api_zones, "/api/flow": api_flow, "/api/setup": api_setup, "/api/setups": api_setups, "/api/context": api_context, "/api/guard": api_guard,
+       "/api/journal": api_journal, "/api/calibration": api_calibration, "/api/scan": api_scan, "/api/filters": api_filters, "/api/backtest": api_backtest,
+       "/api/auto": api_auto, "/api/events": api_events, "/api/prefs": api_prefs, "/api/compare": api_compare, "/api/agent": api_agent}
 
 
 # ---------------------------------------------------------------- POST handlers
@@ -523,7 +740,9 @@ POST = {"/api/chat": post_chat, "/api/positions/add": post_pos_add, "/api/positi
         "/api/watch": post_watch, "/api/alerts/ack": post_ack, "/api/learning/train": post_train, "/api/learning/backfill": post_backfill,
         "/api/learning/approve": post_approve, "/api/learning/reject": post_reject,
         "/api/learning/rollback": post_rollback, "/api/backup": post_backup, "/api/settings": post_settings,
-        "/api/brain/opinion": post_brain_opinion, "/api/momentum/settings": post_momentum_settings, "/api/currency": post_currency, "/api/alarms/add": post_alarm_add, "/api/alarms/delete": post_alarm_delete, "/api/alarms/clear": post_alarm_clear, "/api/positions/delete": post_pos_delete}
+        "/api/brain/opinion": post_brain_opinion, "/api/momentum/settings": post_momentum_settings, "/api/currency": post_currency, "/api/alarms/add": post_alarm_add, "/api/alarms/delete": post_alarm_delete, "/api/alarms/clear": post_alarm_clear, "/api/tax/settings": post_tax_settings, "/api/guard/settings": post_guard, "/api/journal/set": post_journal, "/api/filters/add": post_filter_add,
+        "/api/filters/delete": post_filter_delete, "/api/filters/alert": post_filter_alert, "/api/auto/settings": post_auto, "/api/prefs": post_prefs, "/api/telegram/test": post_tg_test, "/api/agent/settings": post_agent_settings, "/api/agent/approve": post_agent_approve,
+        "/api/agent/revoke": post_agent_revoke, "/api/agent/resume": post_agent_resume, "/api/agent/followed": post_agent_followed, "/api/positions/delete": post_pos_delete}
 
 
 class Handler(BaseHTTPRequestHandler):

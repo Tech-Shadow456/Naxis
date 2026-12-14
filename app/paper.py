@@ -1,7 +1,7 @@
 """Practice (paper) positions and the stop-loss guard. NAXIS never places real orders."""
 import time
 
-from . import config, db
+from . import config, db, market
 
 
 def net_pnl(entry, price, qty):
@@ -32,8 +32,9 @@ def open_position(conn, symbol, entry, qty, stop_price=None, target_price=None, 
     if not stop < entry < target:
         raise ValueError("Stop must be below the buy price and target above it")
     now = when(opened_ts, int(time.time()))
-    cur = conn.execute("INSERT INTO paper_positions(symbol,entry_price,qty,stop_price,target_price,opened_ts,peak,note) "
-                       "VALUES(?,?,?,?,?,?,?,?)", (symbol, entry, qty, stop, target, now, entry, note))
+    rate = 1.0 if symbol.endswith("INR") else market.inr_rate(conn)       # kept for the tax report
+    cur = conn.execute("INSERT INTO paper_positions(symbol,entry_price,qty,stop_price,target_price,opened_ts,peak,note,rate_open) "
+                       "VALUES(?,?,?,?,?,?,?,?,?)", (symbol, entry, qty, stop, target, now, entry, note, rate))
     conn.execute("INSERT INTO paper_trades(position_id,ts,side,price,qty,fee,pnl) VALUES(?,?,?,?,?,?,?)",
                  (cur.lastrowid, now, "BUY", entry, qty, entry * qty * config.BUY_COST, 0.0))
     conn.commit()
@@ -54,7 +55,8 @@ def close_position(conn, pid, price, closed_ts=None):
     now = when(closed_ts, int(time.time()))
     if now < p["opened_ts"]:
         raise ValueError("The sell date cannot be before the buy date")
-    conn.execute("UPDATE paper_positions SET status='closed', closed_ts=?, exit_price=? WHERE id=?", (now, price, pid))
+    rate = 1.0 if p["symbol"].endswith("INR") else market.inr_rate(conn)
+    conn.execute("UPDATE paper_positions SET status='closed', closed_ts=?, exit_price=?, rate_close=? WHERE id=?", (now, price, rate, pid))
     conn.execute("INSERT INTO paper_trades(position_id,ts,side,price,qty,fee,pnl) VALUES(?,?,?,?,?,?,?)",
                  (pid, now, "SELL", price, p["qty"], price * p["qty"] * config.SELL_COST, pnl))
     conn.commit()

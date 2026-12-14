@@ -67,7 +67,7 @@ function atext(a) {   // alert text; turns USDT amounts into rupees when the ₹
   return m.replace(/\$([\d,]+(?:\.\d+)?)/g, (_, n) => inr(parseFloat(n.replace(/,/g, "")) * fx.rate))
     .replace(/\b(Price|Target|stop) (\d[\d.]*(?:e[+-]?\d+)?)/g, (_, k, n) => k + " " + inr(parseFloat(n) * fx.rate));
 }
-async function loadRate() { try { const r = await api("/api/rate"); fx.rate = r.rate; fx.mode = r.mode; renderToggles(); } catch (e) { /* keep the last rate */ } }
+async function loadRate() { try { const r = await api("/api/rate"); fx.rate = r.rate; fx.mode = r.mode; fx.buy = r.buy_cost; fx.sell = r.sell_cost; renderToggles(); } catch (e) { /* keep the last rate */ } }
 async function toggleCurrency() {
   const m = fx.mode == "INR" ? "USD" : "INR";
   try { const r = await api("/api/currency", {mode: m}); fx.mode = r.mode; fx.rate = r.rate; renderToggles(); route(); } catch (e) { toast("Could not change currency", e.message); }
@@ -103,12 +103,19 @@ function tabify(root, key, onTab) {
   open(saved && root.querySelector(`.tabs button[data-t="${saved}"]`) ? saved : btns[0].dataset.t);
   return open;
 }
-const ring = v => { const n = v == null ? null : Math.max(0, Math.min(100, Math.round(v))); return `<div class="ring" style="--p:${n || 0};--rc:${n == null ? "var(--muted)" : n >= 65 ? "var(--up)" : n >= 40 ? "var(--warn)" : "var(--down)"}"><b>${n == null ? "–" : n}</b><small>SCORE</small></div>`; };
+const ring = v => { const n = v == null ? null : Math.max(0, Math.min(100, Math.round(v))); return `<div class="ring" style="--p:${n || 0};--rc:${n == null ? "var(--muted)" : n >= 65 ? "var(--up)" : n >= 40 ? "var(--warn)" : "var(--down)"}"><b>${n == null ? "–" : n}</b><small>SETUP</small></div>`; };
 const dv = (sym, v) => fx.mode == "INR" ? (String(sym).endsWith("INR") ? v : v * (fx.rate || 0)) : (String(sym).endsWith("INR") ? v / (fx.rate || 1) : v);
 const money = v => (v < 0 ? "-" : "") + (fx.mode == "INR" ? "₹" : "$") + Math.abs(v).toLocaleString(undefined, {maximumFractionDigits: 2});
 const dur = s => s >= 86400 ? Math.floor(s / 86400) + "d " + Math.floor(s % 86400 / 3600) + "h" : s >= 3600 ? Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m" : Math.max(1, Math.round(s / 60)) + "m";
 const dstr = ts => ts ? new Date(ts * 1000).toLocaleString([], {day: "numeric", month: "short", year: "2-digit", hour: "2-digit", minute: "2-digit"}) : "–";
 
+const alarmText = (sym, a) => { const k = a.kind || "level";
+  if (k == "hold") return `${a.direction == "above" ? "stays above" : "stays below"} <b>${pxs(sym, a.price)}</b> for ${a.param} min`;
+  if (k == "move") return `moves ±${a.param}% from <b>${pxs(sym, a.base_price)}</b>`;
+  if (k == "trail") return `falls ${a.param}% from its high (triggers at <b>${pxs(sym, a.price)}</b> now)`;
+  return `${a.direction == "above" ? "▲ rises to" : "▼ falls to"} <b>${pxs(sym, a.price)}</b>`; };
+const LIGHT = {go: "GO", caution: "CAUTION", avoid: "AVOID"};
+const KIND_ICON = {sweep: "🧲", largetrade: "🐋", wall: "🧱", scanner: "🔎", signal: "📈"};
 // ------------------------------------------------------------------ avatars and profile picture
 function avatar(sym, size = 26) {
   const base = String(sym || "?").replace(/(USDT|INR)$/, "") || "?";
@@ -147,15 +154,11 @@ function openMe() {
 async function pageHome() {
   $("#view").innerHTML = `<div class="strip" id="strip"></div><div class="pulse" id="pulse"></div>
   <div class="fitrow"><div class="card heatcard fitgrow"><h2>Heatmap · top 40 by volume</h2><div class="heat" id="heat"></div></div>
-  <div class="card tabcard fitgrow" id="htab"><div class="tabs"><button data-t="mom">Momentum</button><button data-t="alerts">Alerts</button><button data-t="news">News</button><button data-t="chat">Assistant</button><button data-t="over">Overview</button></div>
+  <div class="card tabcard fitgrow" id="htab"><div class="tabs"><button data-t="mom">Momentum</button><button data-t="setups">Setups</button><button data-t="act">Activity</button><button data-t="alerts">Alerts</button><button data-t="news">News</button><button data-t="over">Overview</button></div>
     <div class="tabpane" data-p="mom"><div id="hmom"></div></div><div class="tabpane" data-p="alerts"><div id="halerts"></div></div><div class="tabpane" data-p="news"><div id="hnews"></div></div>
-    <div class="tabpane chatpane" data-p="chat"><div class="chat" id="chat"></div><div class="row"><input id="ci" style="flex:1" placeholder="Ask: top, positions, accuracy, news, explain SOLUSDT, help"><button id="cs">Send</button></div></div>
+    <div class="tabpane" data-p="setups"><div id="hsetups"></div></div><div class="tabpane" data-p="act"><div id="hact"></div></div>
     <div class="tabpane" data-p="over"><div class="grid" id="cards"></div></div></div></div>`;
   tabify($("#htab"), "home");
-  async function loadChat() { const c = await api("/api/chat"); $("#chat").innerHTML = c.rows.map(m => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("") || "<div class='muted'>Say hello, or type help.</div>"; $("#chat").scrollTop = 1e9; }
-  async function send() { const t = $("#ci").value.trim(); if (!t) return; $("#ci").value = ""; $("#chat").insertAdjacentHTML("beforeend", `<div class="msg user">${esc(t)}</div><div class="msg assistant muted">thinking...</div>`); $("#chat").scrollTop = 1e9; try { await api("/api/chat", {text: t}); } catch (e) { toast("Chat error", e.message); } loadChat(); }
-  $("#cs").onclick = send; $("#ci").onkeydown = e => { if (e.key === "Enter") send(); };
-  await loadChat();
   async function draw() {
     const h = await api("/api/home");
     const mv = l => l.map(r => `<tr class="click" onclick="location.hash='#/coin/${r.symbol}'"><td>${coinCell(r.symbol)}</td><td>${pxs(r.symbol, r.price)}</td><td class="${cls(r.change_24h)}">${pct(r.change_24h, 1)}</td></tr>`).join("");
@@ -164,9 +167,11 @@ async function pageHome() {
     $("#pulse").innerHTML = `<div class="tile"><span>Market breadth</span><b>${pl.up} up · ${pl.down} down</b><div class="split"><i class="g" style="width:${pl.up / tot * 100}%"></i><i class="r" style="width:${pl.down / tot * 100}%"></i></div></div>
       <div class="tile"><span>24h USDT volume</span><b>$${compact(pl.usdt_volume)}</b><small>${h.coins} coins watched</small></div>
       <div class="tile"><span>Momentum alerts (1h)</span><b>${pl.momentum_1h}</b><small>${pl.risky_1h} flagged risky</small></div>
-      <div class="tile"><span>Open P&amp;L</span><b class="${cls(h.pnl_total)}">${num(h.pnl_total)}</b><small>${h.positions.length} open positions</small></div>`;
+      <div class="tile"><span>Market mood</span><b class="${h.mood.regime == "risk-on" ? "up" : h.mood.regime == "risk-off" ? "down" : ""}">${esc(h.mood.regime)}</b><small>BTC 1h ${h.mood.btc_1h == null ? "–" : pct(h.mood.btc_1h, 1)}</small></div>`;
     $("#heat").innerHTML = h.heat.map(r => `<a class="ht" href="#/coin/${r.symbol}" style="background:${heatColor(r.change_24h)}"><b>${esc(r.symbol.replace(/(USDT|INR)$/, ""))}</b><span class="${cls(r.change_24h)}">${pct(r.change_24h, 1)}</span></a>`).join("") || "<span class='muted'>Waiting for market data...</span>";
     $("#hmom").innerHTML = h.momentum_recent.map(r => `<a class="mrow" href="#/coin/${r.symbol}">${avatar(r.symbol, 24)}<b>${esc(r.symbol.replace(/(USDT|INR)$/, ""))}</b><span class="up">+${num(r.gain, 1)}%</span><span class="muted">${esc(RULE_LABEL[r.rule] || r.rule)}</span>${r.risky ? '<span class="tag warn">⚠️ risky</span>' : ""}<span class="muted mr-end">${ago(r.ts)}</span><span class="${r.outcome == "UP" ? "up" : r.outcome == "DOWN" ? "down" : "muted"}">${r.outcome || "…"}</span></a>`).join("") || "<div class='muted'>No momentum alerts yet.</div>";
+    api("/api/setups").then(sd => { $("#hsetups").innerHTML = sd.rows.slice(0, 15).map(r => `<a class="mrow setrow" href="#/coin/${r.symbol}">${avatar(r.symbol, 24)}<b>${esc(r.symbol.replace(/(USDT|INR)$/, ""))}</b><span class="lchip ${r.light}">${LIGHT[r.light]}</span><span class="muted setwhy">${esc(r.light == "avoid" ? (r.risk || r.why) : (r.why || ""))}</span><b class="mr-end">${r.score}</b></a>`).join("") || "<div class='muted'>Waiting for market data. NAXIS ranks the biggest coins by how many conditions line up (trend, flow, zones, spread, mood).</div>"; }).catch(() => {});
+    api("/api/events").then(ev => { $("#hact").innerHTML = ev.rows.map(e => `<div class="mrow"><span>${KIND_ICON[e.kind] || "•"}</span><a href="#/coin/${e.symbol}"><b>${esc((e.symbol || "").replace(/(USDT|INR)$/, ""))}</b></a><span class="muted setwhy">${esc(e.text)}</span><span class="muted mr-end">${ago(e.ts)}</span></div>`).join("") || "<div class='muted'>Nothing unusual yet. Sweeps, large trades, pulled walls and scanner hits appear here as NAXIS sees them.</div>"; }).catch(() => {});
     const a = h.accuracy;
     $("#cards").innerHTML = `<div class="card"><h2>Market</h2><div class="big">${h.coins}</div><div class="muted">coins monitored</div></div>
     <div class="card"><h2>Open positions</h2><div class="big ${cls(h.pnl_total)}">${num(h.pnl_total)}</div><div class="muted">${h.positions.length} open, net of all costs</div></div>
@@ -194,44 +199,97 @@ async function pageMarket() {
 
 async function pageCoin(sym) {
   $("#view").innerHTML = `<div id="ch"></div><div class="fitrow coinrow"><div class="card chartcard fitgrow"><div id="lc"></div><div id="chart" class="fitchart"></div></div>
-  <div class="card tabcard fitgrow" id="ctab"><div class="tabs"><button data-t="book">Order book</button><button data-t="alarms">Alarms</button><button data-t="stats">Stats</button><button data-t="analysis">Analysis</button><button data-t="news">News</button></div>
-    <div class="tabpane" data-p="book"><div id="obhost"></div></div><div class="tabpane" data-p="alarms"><div id="alarmhost"></div></div>
+  <div class="card tabcard fitgrow" id="ctab"><div class="tabs"><button data-t="setup">Setup</button><button data-t="flow">Order flow</button><button data-t="book">Order book</button><button data-t="alarms">Alarms</button><button data-t="stats">Stats</button><button data-t="analysis">Analysis</button><button data-t="news">News</button></div>
+    <div class="tabpane" data-p="setup"><div id="setuphost"><div class="muted">Reading the setup…</div></div></div><div class="tabpane" data-p="flow"><div id="flowhost"><div class="muted">Watching this coin’s trades…</div></div></div><div class="tabpane" data-p="book"><div id="obhost"></div></div><div class="tabpane" data-p="alarms"><div id="alarmhost"></div></div>
     <div class="tabpane" data-p="stats"><div class="tiles" id="tiles"></div></div><div class="tabpane" data-p="analysis"><div id="side"></div></div><div class="tabpane" data-p="news"><div id="cn"></div></div></div></div>`;
   let openTab = () => {};
-  let last = null, myAlarms = [];
+  let last = null, myAlarms = [], lastSide = "", prefilled = false;
   const chart = NChart.create($("#chart"), {symbol: sym, scale: conv(sym), fit: true, onAlarm: p => { openTab("alarms"); alarmBox(p); }}); orderBookPanel($("#obhost"), sym);
   let alarmShown = false; openTab = tabify($("#ctab"), "coin", t => { if (t == "alarms" && !alarmShown) { alarmShown = true; alarmBox(); } });
   const coinLines = d => { const out = []; (d.positions || []).forEach(p => out.push({price: p.entry_price, color: "#1a8fd8", label: "buy"}, {price: p.stop_price, color: "#ef4a5b", label: "stop"}, {price: p.target_price, color: "#22b573", label: "target"}));
-    myAlarms.forEach(a => out.push({price: a.price, color: "#f5a623", label: "🔔 " + (a.direction == "above" ? "rises to" : "falls to")})); return out; };
+    myAlarms.forEach(a => out.push({price: a.price, color: "#f5a623", label: "🔔 " + (a.kind == "trail" ? "trail" : a.kind == "move" ? "±" + a.param + "%" : a.direction == "above" ? "rises to" : "falls to")}));
+    return out.concat(planLines); };
+  let setupD = null, planLines = [], lastIns = 0;
+  const lightChip = s2 => s2 && s2.ok ? `<span class="lchip ${s2.light}">${LIGHT[s2.light]}</span>` : "";
+  function renderSetup(s2) {
+    const h = $("#setuphost"); if (!h) return;
+    if (!s2.ok) { h.innerHTML = `<div class="note">${esc(s2.note || "No setup yet.")}</div>`; return; }
+    const p = s2.plan;
+    h.innerHTML = `<div class="lightrow"><div class="light ${s2.light}"><i></i><b>${LIGHT[s2.light]}</b></div><div class="lighttxt">${esc(s2.light_text)}<div class="muted">Setup score ${s2.score}/100</div></div>${ring(s2.score)}</div>
+      ${s2.block.length ? `<div class="note">${s2.block.map(esc).join(" ")}</div>` : ""}
+      <div class="checks">${s2.checks.map(c => `<div class="chk ${c.state}"><i>${c.state == "ok" ? "✔" : c.state == "bad" ? "✖" : "!"}</i><div><b>${esc(c.label)}</b> <span class="muted">${c.points}/${c.max}</span><div class="muted">${esc(fx.mode == "INR" ? atext({message: c.text, symbol: sym}) : c.text)}</div></div></div>`).join("")}</div>
+      <div class="planbox"><h3>Plan with fees counted</h3><div class="plangrid"><span>Entry</span><b>${pxs(sym, p.entry)}</b><span>Stop</span><b class="down">${pxs(sym, p.stop)} <small>(${num(-p.risk_pct, 2)}%, ${num(p.net_stop, 2)}% net)</small></b>
+      <span>Target 1</span><b class="up">${pxs(sym, p.t1)} <small>(+${num(p.net_t1, 2)}% net)</small></b><span>Target 2</span><b class="up">${pxs(sym, p.t2)} <small>(+${num(p.net_t2, 2)}% net)</small></b></div>
+      <div class="muted">After target 1, moving the stop to your entry protects the trade. Fees, GST and TDS are included.</div>
+      <div class="row" style="margin-top:8px"><button class="ghost" id="pshow">Show on chart</button><button class="ghost" id="puse">Use in the calculator</button></div></div>
+      <div class="muted" style="margin-top:8px">A checklist of conditions, not a prediction and not advice. Test any idea in Lab, Backtest.</div>`;
+    $("#pshow").onclick = () => { planLines = planLines.length ? [] : [{price: p.entry, color: "#1a8fd8", label: "entry"}, {price: p.stop, color: "#ef4a5b", label: "stop"}, {price: p.t1, color: "#22b573", label: "T1"}, {price: p.t2, color: "#22b573", label: "T2"}]; if (last) chart.setLines(coinLines(last)); };
+    $("#puse").onclick = () => { openTab("analysis"); setTimeout(() => { if ($("#se")) { $("#se").value = Number(p.entry.toPrecision(7)); $("#ss").value = Number(p.stop.toPrecision(7)); $("#se").dispatchEvent(new Event("input")); } }, 60); };
+  }
+  function renderFlow(f) {
+    const h = $("#flowhost"); if (!h) return;
+    const row = (t, d) => { const tot = d.buy + d.sell, b = tot > 0 ? d.buy / tot * 100 : 50; return `<div class="flrow"><span>${t}</span><div class="split"><i class="g" style="width:${b}%"></i><i class="r" style="width:${100 - b}%"></i></div><b class="${cls(d.delta)}">${tot > 0 ? (d.ratio >= 0 ? "+" : "") + Math.round(d.ratio * 100) + "%" : "–"}</b><small class="muted">buy ${vols(sym, d.buy)} · sell ${vols(sym, d.sell)} · ${d.trades} trades</small></div>`; };
+    h.innerHTML = (f.note ? `<div class="note">${esc(f.note)}</div>` : "") + `<div class="muted" style="margin-bottom:6px">Real trades that happened, split by who started them: a <b>buy</b> means a buyer paid the sellers' price, a <b>sell</b> means a seller hit the buyers' price. Net up = buyers are in control.</div>` +
+      row("Last 5 min", f.d5) + row("Last 15 min", f.d15) + row("Last 60 min", f.d60) +
+      `<h3>Large trades</h3>${f.large.map(e => `<div class="mrow"><span>🐋</span><span class="setwhy">${esc(e.text)}</span><span class="muted mr-end">${ago(e.ts)}</span></div>`).join("") || "<div class='muted'>None yet.</div>"}
+      <h3>Wall history ${f.fake_walls_3h ? `<span class="tag warn">${f.fake_walls_3h} pulled in 3h</span>` : ""}</h3>${f.wall_events.map(e => `<div class="mrow"><span>🧱</span><span class="setwhy">${esc(e.text)}</span><span class="muted mr-end">${ago(e.ts)}</span></div>`).join("") || "<div class='muted'>No wall has appeared or vanished yet. A wall that disappears while price stays away is often fake.</div>"}
+      ${f.book ? `<h3>Order book now</h3><div class="muted">${esc(f.book.verdict)} · buyers ${Math.round(f.book.buy_share)}% · ${esc(f.book.liquidity)} · spread ${f.book.spread.toFixed(2)}%</div>` : ""}`;
+  }
+  async function refreshInsight() {
+    try {
+      const [z, f, s2] = await Promise.all([api("/api/zones?symbol=" + sym), api("/api/flow?symbol=" + sym), api("/api/setup?symbol=" + sym)]);
+      chart.setZones(z); chart.setFlow(f); setupD = s2; renderSetup(s2); renderFlow(f);
+    } catch (e) { /* try again on the next round */ }
+  }
   async function refreshAlarms() { try { myAlarms = (await api("/api/alarms?symbol=" + encodeURIComponent(sym))).active; } catch (e) { myAlarms = []; } if (last) chart.setLines(coinLines(last)); }
   async function alarmBox(prefill) {
     await refreshAlarms(); const k = conv(sym), cur = last && last.market ? last.market.price : null, unit = fx.mode == "INR" || sym.endsWith("INR") ? "₹" : "", v0 = prefill != null ? prefill * k : cur ? cur * k : "";
     const host = $("#alarmhost");
     host.innerHTML = `<div class="card alarmcard"><h2>🔔 Price alarm for ${esc(sym)}</h2>
       <div class="muted">You get an alert when the price reaches or crosses your price, going up or going down. Price now: <b>${cur ? pxs(sym, cur) : "–"}</b></div>
-      <div class="row" style="margin:8px 0"><input id="alp" inputmode="decimal" placeholder="Alarm price ${unit}" value="${v0 ? Number(Number(v0).toPrecision(7)) : ""}"><select id="ald"><option value="auto">Auto: alert when price gets there</option><option value="above">Alert when it rises to it</option><option value="below">Alert when it falls to it</option></select></div>
+      <div class="row" style="margin:8px 0"><select id="alk"><option value="level">Reaches a price</option><option value="hold">Stays beyond a price for N minutes</option><option value="move">Moves ±X% from now</option><option value="trail">Falls X% from its high (trailing)</option></select></div>
+      <div class="row" style="margin:8px 0" id="alr1"><input id="alp" inputmode="decimal" placeholder="Alarm price ${unit}" value="${v0 ? Number(Number(v0).toPrecision(7)) : ""}"><select id="ald"><option value="auto">Auto direction</option><option value="above">Rises to / stays above</option><option value="below">Falls to / stays below</option></select></div>
+      <div class="row" style="margin:8px 0" id="alr2" hidden><input id="alq" inputmode="decimal" placeholder="Minutes or percent"></div>
       <div class="row"><input id="aln" placeholder="Note (optional)" maxlength="60" style="flex:1"><button id="als">Set alarm</button></div><div id="allist" style="margin-top:10px"></div></div>`;
-    const list = () => { $("#allist").innerHTML = myAlarms.map(a => `<div class="alrow"><span>${a.direction == "above" ? "▲ rises to" : "▼ falls to"} <b>${pxs(sym, a.price)}</b>${a.note ? ` <span class="muted">· ${esc(a.note)}</span>` : ""}</span><button class="ghost" data-del="${a.id}">✕</button></div>`).join("") || "<div class='muted'>No active alarms on this coin.</div>";
+    const list = () => { $("#allist").innerHTML = myAlarms.map(a => `<div class="alrow"><span>${alarmText(sym, a)}${a.note ? ` <span class="muted">· ${esc(a.note)}</span>` : ""}</span><button class="ghost" data-del="${a.id}">✕</button></div>`).join("") || "<div class='muted'>No active alarms on this coin.</div>";
       $("#allist").querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("/api/alarms/delete", {id: b.dataset.del}); await refreshAlarms(); list(); }); };
+    const kindUI = () => { const k = $("#alk").value; $("#alr1").hidden = k == "move" || k == "trail"; $("#alr2").hidden = k == "level"; $("#alq").placeholder = k == "hold" ? "Minutes (for example 5)" : "Percent (for example 3)"; };
+    $("#alk").onchange = kindUI; kindUI();
     list(); 
-    $("#als").onclick = async () => { const v = parseFloat(String($("#alp").value).replace(/,/g, "")); if (!(v > 0)) return toast("Enter a price", "Type the price you want the alarm at.");
-      try { const r = await api("/api/alarms/add", {symbol: sym, price: v / k, direction: $("#ald").value, note: $("#aln").value}); toast("Alarm set", (r.direction == "above" ? "You will be alerted when " : "You will be alerted when ") + sym + (r.direction == "above" ? " rises to " : " falls to ") + pxs(sym, r.price)); await refreshAlarms(); list(); }
+    $("#als").onclick = async () => { const kd = $("#alk").value, v = parseFloat(String($("#alp").value).replace(/,/g, "")), q = parseFloat($("#alq").value); if ((kd == "level" || kd == "hold") && !(v > 0)) return toast("Enter a price", "Type the price you want the alarm at."); if (kd != "level" && !(q > 0)) return toast("Fill in the number", kd == "hold" ? "How many minutes?" : "How many percent?");
+      try { const r = await api("/api/alarms/add", {symbol: sym, price: (v || 0) / k, direction: $("#ald").value, note: $("#aln").value, kind: kd, param: q || null}); toast("Alarm set", (r.direction == "above" ? "You will be alerted when " : "You will be alerted when ") + sym + (r.direction == "above" ? " rises to " : " falls to ") + pxs(sym, r.price)); await refreshAlarms(); list(); }
       catch (e) { toast("Could not set the alarm", e.message); } };
   }
   refreshAlarms();
+  function calc() {
+    const out = $("#sout"); if (!out) return;
+    const b = parseFloat($("#sb").value), rk = parseFloat($("#sr").value), e = parseFloat($("#se").value), st = parseFloat($("#ss").value), buy = fx.buy || 0.0059, sell = fx.sell || 0.0159;
+    try { localStorage.setItem("naxis_budget", JSON.stringify({b: $("#sb").value, r: $("#sr").value})); } catch (x) { /* blocked */ }
+    if (!(b > 0 && rk > 0 && e > 0 && st > 0)) { out.textContent = "Fill in the budget, the risk %, the entry and the stop."; return; }
+    if (st >= e) { out.innerHTML = '<span class="down">The stop must be below the entry price.</span>'; return; }
+    const budget = b / conv(sym), lossPer = (e - st) + e * buy + st * sell, byRisk = budget * rk / 100 / lossPer, byBudget = budget / (e * (1 + buy)), q = Math.min(byRisk, byBudget), limited = byBudget < byRisk ? "your budget" : "your risk limit";
+    const val = q * e, loss = q * lossPer, dist = (e - st) / e * 100, be = ((1 + buy) / (1 - sell) - 1) * 100;
+    out.innerHTML = `Buy about <b>${num(q, q < 1 ? 6 : 4)}</b> ${esc(sym.replace(/(USDT|INR)$/, ""))} (limited by ${limited})<br>Position value <b>${money(dv(sym, val))}</b> · ${num(val / budget * 100, 1)}% of your budget<br>If the stop is hit you lose about <b class="down">${money(dv(sym, loss))}</b> (${num(loss / budget * 100, 2)}% of budget)<br>Stop is ${dist.toFixed(2)}% below the entry. Fees need about +${be.toFixed(1)}% just to break even.` + (dist < be ? '<br><span class="down">Your stop is closer than the fee break-even, so a small dip loses money before the price even moves much.</span>' : "");
+    out.dataset.q = q; out.dataset.e = e; out.dataset.s = st;
+  }
+  function wireCalc(price) {
+    ["sb", "sr", "se", "ss"].forEach(i => $("#" + i).oninput = calc);
+    $("#suse").onclick = () => { const o = $("#sout"); if (!o.dataset.q) return toast("Fill in the calculator first", ""); $("#pp").value = o.dataset.e; $("#pq").value = Number(Number(o.dataset.q).toPrecision(6)); $("#ps").value = o.dataset.s; toast("Filled in", "Check the quantity below, then press Start watching."); };
+    calc();
+  }
   async function draw() {
     const d = await api("/api/coin?symbol=" + encodeURIComponent(sym)); last = d; const m = d.market, s = d.score;
     const closes = (d.candles || []).slice(-60).map(c => c[4] * conv(sym)), chg = m ? m.change_24h : null;
     const chips = s ? [["Trend", s.trend, s.trend == "UP" ? "up" : s.trend == "DOWN" ? "down" : ""], ["RSI", Math.round(s.rsi), s.rsi > 70 ? "down" : s.rsi < 30 ? "up" : ""], ["Volume", num(s.vol_ratio, 1) + "×", s.vol_ratio > 1.5 ? "up" : ""],
       ["Book", s.ob_ratio == null ? "–" : Math.round(s.ob_ratio * 100) + "% buy", s.ob_ratio == null ? "" : s.ob_ratio > .55 ? "up" : s.ob_ratio < .45 ? "down" : ""], ["1h", s.ret_1h == null ? "–" : pct(s.ret_1h, 1), cls(s.ret_1h)]] : [];
     $("#ch").innerHTML = `<div class="card hero"><div class="heroTop"><div class="heroL">${avatar(sym, 44)}<div><div class="hname">${esc(sym)}</div><div class="hprice">${m ? pxs(sym, m.price) : "–"} <span class="${cls(chg)}">${m ? pct(chg, 2) : ""}</span></div></div></div>
-      <div class="heroM">${spark(closes, 110, 34)}</div>${ring(s ? s.score : null)}
-      <div class="heroB"><button class="hbtn" id="alb" title="Price alarm">🔔</button><button class="hbtn" id="wb" title="${d.watching ? "Stop watching" : "Watch this coin"}">${d.watching ? "★" : "☆"}</button><button class="hbtn" id="bb" title="Ask the Brain">🧠</button></div></div>
-      <div class="herochips">${chips.map(([k, v, c]) => `<span class="hc"><i>${k}</i><b class="${c}">${v}</b></span>`).join("") || '<span class="muted">No scan yet for this coin.</span>'}</div></div>`;
+      <div class="heroM">${spark(closes, 110, 34)}</div>${ring(setupD && setupD.ok ? setupD.score : null)}
+      <div class="heroB"><button class="hbtn" id="alb" title="Price alarm">🔔</button><button class="hbtn" id="wb" title="${d.watching ? "Stop watching" : "Watch this coin"}">${d.watching ? "★" : "☆"}</button></div></div>
+      <div class="herochips">${lightChip(setupD)}${chips.map(([k, v, c]) => `<span class="hc"><i>${k}</i><b class="${c}">${v}</b></span>`).join("") || '<span class="muted">No scan yet for this coin.</span>'}</div></div>`;
     $("#alb").onclick = () => { openTab("alarms"); alarmBox(); }; $("#wb").onclick = async () => { await api("/api/watch", {symbol: sym, on: !d.watching}); draw(); };
-    $("#bb").onclick = async () => { $("#bb").textContent = "…"; try { const r = await api("/api/brain/opinion", {symbol: sym}); toast("Brain says " + r.opinion, r.text); } catch (e) { toast("Brain", e.message); } draw(); };
     $("#lc").innerHTML = d.live_chart ? `<div class="note">${esc(d.candle_note || "Chart built from live prices (no exchange candles exist for this coin).")}</div>` : "";
     chart.setScale(conv(sym)); chart.setLive(m && m.price); chart.setLines(coinLines(d));
+    if (Date.now() - lastIns > 9000) { lastIns = Date.now(); refreshInsight(); }
     const atrs = ((d.ind || {}).atr || []).filter(x => x != null), atr = atrs.length ? atrs[atrs.length - 1] : null, spr = m && m.ask > 0 && m.bid > 0 ? (m.ask - m.bid) / m.ask * 100 : null;
     $("#tiles").innerHTML = [["24h volume", m ? vols(sym, m.volume_quote) : "–", ""], ["Spread", spr == null ? "–" : spr.toFixed(2) + "%", spr > 1 ? "warn" : ""],
       ["RSI 14", s ? Math.round(s.rsi) : "–", s && (s.rsi > 70 ? "down" : s.rsi < 30 ? "up" : "")], ["Candle size (ATR)", atr && m ? (atr / m.price * 100).toFixed(2) + "%" : "–", ""],
@@ -241,15 +299,23 @@ async function pageCoin(sym) {
     const bar = (l, v, c) => `<div>${l} <b>${v == null ? "–" : Math.round(v * 100) + "%"}</b></div><div class="bar"><i style="width:${(v || 0) * 100}%;background:${c}"></i></div>`;
     const lastModel = d.predictions.find(p => p.source == "model");
     const price = m ? m.price : 0;
-    $("#side").innerHTML = `<div class="card"><h2>Prediction (next 60 min)</h2>${s && s.p_up != null ? bar("UP: +4% first", s.p_up, "#26c281") + bar("DOWN: -2% first", s.p_down, "#ef4a5b") + bar("Neither", s.p_expired, "#7d889c") +
+    const unit = fx.mode == "INR" || sym.endsWith("INR") ? "₹" : "USDT";
+    const sideHtml = `<div class="card"><h2>Prediction (next 60 min)</h2>${s && s.p_up != null ? bar("UP: +4% first", s.p_up, "#26c281") + bar("DOWN: -2% first", s.p_down, "#ef4a5b") + bar("Neither", s.p_expired, "#7d889c") +
       `<div class="muted">A probability, not a promise. A +4% target needs about a 2.2% rise just to break even after fees and TDS.</div>` : `<div class="note">${d.live_chart ? "No prediction for coins that only have a live-price chart." : "No approved prediction model yet. Open the Learning page to train and approve one."}</div>`}
       ${lastModel ? `<div style="margin-top:8px"><b>Why:</b><ul>${lastModel.reasons.split(" | ").map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>` : ""}
       ${s ? `<div class="muted">Score ${Math.round(s.score)}/100 · RSI ${Math.round(s.rsi)} · volume ${num(s.vol_ratio, 1)}x · buyers ${s.ob_ratio == null ? "–" : Math.round(s.ob_ratio * 100) + "%"} of order book</div>` : ""}</div>
+      <div class="card" style="margin-top:14px"><h2>How much should I buy?</h2><div class="muted" style="margin-bottom:8px">Enter your budget and how much of it you accept losing if the stop is hit. NAXIS counts the fees.</div>
+      <div class="row"><input id="sb" inputmode="decimal" placeholder="Budget (${unit})" size="10"><input id="sr" inputmode="decimal" placeholder="Risk %" size="6"></div>
+      <div class="row" style="margin-top:8px"><input id="se" inputmode="decimal" placeholder="Entry price" size="10"><input id="ss" inputmode="decimal" placeholder="Stop price" size="10"></div>
+      <div id="sout" class="calcout muted"></div><button class="ghost" id="suse" style="margin-top:8px">Use this in the form below</button></div>
       <div class="card" style="margin-top:14px"><h2>Track this coin (stop-loss guard)</h2><div class="muted" style="margin-bottom:8px">Enter what you bought. NAXIS only watches; it never trades.</div>
-      <div class="row"><input id="pp" placeholder="Buy price" value="${price || ""}" size="10"><input id="pq" placeholder="Quantity" size="8"></div>
+      <div class="row"><input id="pp" placeholder="Buy price" size="10"><input id="pq" placeholder="Quantity" size="8"></div>
       <div class="row" style="margin-top:8px"><input id="ps" placeholder="Stop (default -2%)" size="12"><input id="pt" placeholder="Target (default +4%)" size="12"></div>
       <div style="margin-top:8px"><button id="pa">Start watching</button></div>
       ${d.positions.map(p => `<div class="note" style="margin-top:10px">Open: bought ${p.entry_price} x ${p.qty}, stop ${num(p.stop_price, 6)}, target ${num(p.target_price, 6)} <span class="tag">${p.level || "ok"}</span></div>`).join("")}</div>`;
+    const keep = ["pp", "pq", "ps", "pt", "sb", "sr", "se", "ss"].map(i => [i, $("#" + i) ? $("#" + i).value : null]);
+    if (sideHtml !== lastSide) { lastSide = sideHtml; $("#side").innerHTML = sideHtml; keep.forEach(([i, v]) => { if (v != null && $("#" + i)) $("#" + i).value = v; }); wireCalc(price); }
+    if (!prefilled && price) { prefilled = true; $("#pp").value = price; $("#se").value = price; $("#ss").value = Number((price * 0.98).toPrecision(6)); try { const bd = JSON.parse(localStorage.getItem("naxis_budget") || "{}"); $("#sb").value = bd.b || ""; $("#sr").value = bd.r || 1; } catch (e) { $("#sr").value = 1; } calc(); }
     $("#pa").onclick = async () => { try { await api("/api/positions/add", {symbol: sym, price: $("#pp").value, qty: $("#pq").value, stop: $("#ps").value, target: $("#pt").value}); toast("Position added", "The guard is watching " + sym + " every 5 seconds."); draw(); } catch (e) { toast("Could not add", e.message); } };
   }
   await draw(); setTimer(draw, 5000);
@@ -258,8 +324,9 @@ async function pageCoin(sym) {
 async function pagePositions() {
   let filter = "all", rows = [];
   $("#view").innerHTML = `<h1>Portfolio</h1><div class="sub">Enter what you bought. NAXIS keeps the history and shows your profit or loss after fees, GST and TDS (before 30% tax). Amounts follow the ₹ / $ button. NAXIS never places orders.</div>
-  <div class="tiles" id="psum"></div>
+  <div id="pguard"></div><div class="tiles" id="psum"></div>
   <div class="grid two"><div class="card"><h2>Profit and loss history</h2><canvas id="pcv" class="pcv"></canvas><div class="muted" id="pnote"></div></div><div class="card"><h2>By asset</h2><div class="assets" id="passets"></div></div></div>
+  <div class="card" style="margin-top:14px"><h2>What works for you (from your journal)</h2><div id="pjs" class="muted">Tag your closed trades with 📝 to see which kind of trade wins for you.</div></div>
   <div class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><h2>Add what you bought</h2><button class="ghost" id="ptog">＋ Add</button></div>
     <div id="pform" hidden><div class="row"><input id="a1" placeholder="Coin e.g. SOLUSDT" size="14"><input id="a2" inputmode="decimal" placeholder="Buy price (coin's own currency)" size="14"><input id="a3" inputmode="decimal" placeholder="Quantity" size="10"></div>
     <div class="row" style="margin-top:8px"><label class="muted">Bought on <input id="a6" type="datetime-local"></label><input id="a4" inputmode="decimal" placeholder="Stop (optional)" size="10"><input id="a5" inputmode="decimal" placeholder="Target (optional)" size="10"></div>
@@ -294,16 +361,169 @@ async function pagePositions() {
   }
   function table() {
     const r = rows.filter(p => filter == "all" || p.status == filter);
-    $("#pt").innerHTML = r.map(p => `<tr><td><a href="#/coin/${p.symbol}">${esc(p.symbol)}</a>${p.note ? `<div class="muted">${esc(p.note)}</div>` : ""}</td><td>${p.status}${p.level && p.status == "open" ? ' <span class="tag">' + p.level + "</span>" : ""}</td><td>${pxs(p.symbol, p.entry_price)}</td><td>${pxs(p.symbol, p.price)}</td><td>${num(p.qty, 6)}</td>
+    $("#pt").innerHTML = r.map(p => `<tr><td><a href="#/coin/${p.symbol}">${esc(p.symbol)}</a>${p.note ? `<div class="muted">${esc(p.note)}</div>` : ""}${(jd.entries[p.id] || {}).tag ? `<span class="tag">${esc(jd.entries[p.id].tag)}</span>` : ""}</td><td>${p.status}${p.level && p.status == "open" ? ' <span class="tag">' + p.level + "</span>" : ""}</td><td>${pxs(p.symbol, p.entry_price)}</td><td>${pxs(p.symbol, p.price)}</td><td>${num(p.qty, 6)}</td>
       <td class="${cls(p.pnl)}">${money(dv(p.symbol, p.pnl))}<div>${pct(p.pnl_pct, 2)}</div></td><td>${dstr(p.opened_ts)}${p.closed_ts ? `<div class="muted">sold ${dstr(p.closed_ts)}</div>` : ""}</td><td>${dur((p.closed_ts || Date.now() / 1000) - p.opened_ts)}</td>
-      <td class="nowrap" data-row="${p.id}">${p.status == "open" ? `<button class="ghost" data-sell="${p.id}" data-px="${p.price}">Sell</button> ` : ""}<button class="ghost" data-del="${p.id}">🗑</button></td></tr>`).join("") || "<tr><td colspan=9 class='muted'>Nothing here yet.</td></tr>";
+      <td class="nowrap" data-row="${p.id}">${p.status == "open" ? `<button class="ghost" data-sell="${p.id}" data-px="${p.price}">Sell</button> ` : ""}${p.status == "closed" ? `<button class="ghost" data-jn="${p.id}" title="Journal">📝</button> ` : ""}<button class="ghost" data-del="${p.id}">🗑</button></td></tr>`).join("") || "<tr><td colspan=9 class='muted'>Nothing here yet.</td></tr>";
     $("#pt").querySelectorAll("[data-sell]").forEach(b => b.onclick = () => { const cell = b.parentElement; cell.innerHTML = `<input class="sellin" inputmode="decimal" value="${Number(b.dataset.px)}" size="9"><button data-ok>OK</button><button class="ghost" data-no>✕</button>`;
       cell.querySelector("[data-no]").onclick = () => table();
       cell.querySelector("[data-ok]").onclick = async () => { try { const r2 = await api("/api/positions/close", {id: b.dataset.sell, price: cell.querySelector("input").value}); toast("Closed", "Result " + money(dv(rows.find(x => x.id == b.dataset.sell).symbol, r2.pnl)) + " (" + pct(r2.pct, 2) + ")"); draw(); } catch (e) { toast("Could not close", e.message); } }; });
     $("#pt").querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { if (b.dataset.arm) { await api("/api/positions/delete", {id: b.dataset.del}); draw(); } else { b.dataset.arm = 1; b.textContent = "Sure?"; setTimeout(() => { if (b.isConnected) { delete b.dataset.arm; b.textContent = "🗑"; } }, 3000); } });
   }
-  async function draw() { rows = (await api("/api/positions")).rows; summary(); if (!document.querySelector(".sellin")) table(); }
+  let jd = {entries: {}, tags: [], by_tag: []};
+  function journalBlock() {
+    $("#pjs").innerHTML = jd.by_tag.length ? `<table><thead><tr><th>Kind of trade</th><th>Trades</th><th>Win rate</th><th>Average result</th></tr></thead><tbody>${jd.by_tag.map(t => `<tr><td>${esc(t.tag)}</td><td>${t.n}</td><td>${Math.round(t.win_rate * 100)}%</td><td class="${cls(t.avg_pct)}">${pct(t.avg_pct, 2)}</td></tr>`).join("")}</tbody></table><div class="muted" style="margin-top:6px">Judge a kind of trade only after about 20 of them.</div>` : "Tag your closed trades with 📝 to see which kind of trade wins for you.";
+    $("#pt").querySelectorAll("[data-jn]").forEach(b => b.onclick = () => { const id = b.dataset.jn, e = jd.entries[id] || {}, cell = b.closest("tr");
+      if (cell.nextElementSibling && cell.nextElementSibling.classList.contains("jrow")) { cell.nextElementSibling.remove(); return; }
+      const tr = document.createElement("tr"); tr.className = "jrow"; tr.innerHTML = `<td colspan="9"><div class="row"><select id="jt${id}"><option value="">Kind of trade…</option>${jd.tags.map(t => `<option ${e.tag == t ? "selected" : ""}>${t}</option>`).join("")}</select><input id="jx${id}" style="flex:1" placeholder="What did you learn?" maxlength="300" value="${esc(e.note || "")}"><button id="jb${id}">Save</button></div></td>`; cell.after(tr);
+      $("#jb" + id).onclick = async () => { try { await api("/api/journal/set", {id, tag: $("#jt" + id).value, note: $("#jx" + id).value}); toast("Saved", "Journal updated."); draw(); } catch (x) { toast("Could not save", x.message); } }; });
+  }
+  async function draw() { rows = (await api("/api/positions")).rows; jd = await api("/api/journal"); const gd = await api("/api/guard");
+    $("#pguard").innerHTML = gd.blocked ? `<div class="note" style="margin-bottom:10px">🛑 ${gd.reasons.map(esc).join(" ")} NAXIS shows AVOID until this clears.</div>` : (gd.settings.loss_limit_inr > 0 || gd.settings.max_open > 0 ? `<div class="muted" style="margin-bottom:8px">Risk guard: ${gd.open}${gd.settings.max_open ? "/" + gd.settings.max_open : ""} open · today ${gd.pnl_today_inr >= 0 ? "+" : "-"}₹${Math.abs(Math.round(gd.pnl_today_inr)).toLocaleString()}${gd.settings.loss_limit_inr ? " of -₹" + Math.round(gd.settings.loss_limit_inr).toLocaleString() + " limit" : ""}</div>` : "");
+    summary(); if (!document.querySelector(".sellin") && !document.querySelector(".jrow")) { table(); journalBlock(); } }
   await draw(); setTimer(draw, 6000);
+}
+
+// ------------------------------------------------------------------ drawing helper for several lines
+function drawLines(cv, series, opts = {}) {
+  const k = cv.getBoundingClientRect().width / (cv.clientWidth || 1) || 1, dpr = (window.devicePixelRatio || 1) * k, W = cv.clientWidth, H = cv.clientHeight; cv.width = W * dpr; cv.height = H * dpr;
+  const c = cv.getContext("2d"); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H); c.font = "11px system-ui,sans-serif";
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), all = series.flatMap(s => s.pts);
+  if (all.length < 2) { c.fillStyle = css("--chart-txt"); c.fillText(opts.empty || "Not enough data yet.", 12, 24); return; }
+  const xs = all.map(p => p[0]), ys = all.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), lo = Math.min(0, ...ys), hi = Math.max(0, ...ys), pad = (hi - lo) * .1 || 1;
+  const x = t => 8 + (t - x0) / ((x1 - x0) || 1) * (W - 66), y = v => H - 18 - (v - lo + pad) / (hi - lo + 2 * pad) * (H - 30);
+  c.strokeStyle = css("--chart-grid"); c.beginPath(); c.moveTo(0, y(0)); c.lineTo(W - 56, y(0)); c.stroke();
+  series.forEach(s => { if (s.pts.length < 2) return; c.beginPath(); s.pts.forEach((p, i) => i ? c.lineTo(x(p[0]), y(p[1])) : c.moveTo(x(p[0]), y(p[1]))); c.strokeStyle = s.color; c.lineWidth = 2; c.stroke(); c.lineWidth = 1;
+    const l = s.pts[s.pts.length - 1]; c.fillStyle = s.color; c.fillText((opts.fmt || (v => v.toFixed(1) + "%"))(l[1]), W - 54, y(l[1]) + 4); });
+  c.fillStyle = css("--chart-txt"); c.fillText(new Date(x0 * 1000).toLocaleDateString([], {day: "numeric", month: "short"}), 8, H - 3); c.fillText(new Date(x1 * 1000).toLocaleDateString([], {day: "numeric", month: "short"}), W - 118, H - 3);
+}
+const SERIES_COL = ["#1a8fd8", "#f5a623", "#8e5cf0", "#22b573"];
+
+async function pageScanner() {
+  const OPS = [[">=", "at least"], ["<=", "at most"], ["==", "is"]];
+  let F = {}, conds = [{field: "change_24h", op: ">=", value: "3"}];
+  const PRE = {"Oversold bounce": [["rsi", "<=", "35"], ["vol_ratio", ">=", "1.5"]], "Strong momentum": [["gain_5m", ">=", "1"], ["ob_ratio", ">=", "0.55"], ["spread", "<=", "0.5"]], "High volume movers": [["volume_usd", ">=", "1000000"], ["change_24h", ">=", "5"]], "Quiet and tight": [["spread", "<=", "0.2"], ["volume_usd", ">=", "500000"]]};
+  $("#view").innerHTML = `<h1>Scanner</h1><div class="sub">Pick conditions and see which coins match right now. Save a filter and NAXIS alerts you when a new coin starts matching.</div>
+  <div class="card"><div class="row" id="spre"></div><div id="sconds" style="margin-top:10px"></div><div class="row" style="margin-top:8px"><button class="ghost" id="sadd">＋ Condition</button><button id="srun">Run scanner</button></div>
+  <div class="row" style="margin-top:10px"><input id="sname" placeholder="Name this filter" size="18"><label class="muted"><input type="checkbox" id="salert" checked> Alert me on new matches</label><button class="ghost" id="ssave">Save filter</button></div></div>
+  <div class="grid two" style="margin-top:14px"><div class="card"><h2>Matches <span class="muted" id="scount"></span></h2><div class="tablewrap" style="max-height:50vh"><table><thead><tr><th>Coin</th><th>Price</th><th>24h</th><th>Volume</th><th>Spread</th><th>RSI</th><th>Score</th></tr></thead><tbody id="srows"></tbody></table></div></div>
+  <div class="card"><h2>Saved filters</h2><div id="sfil"></div></div></div>`;
+  const conds2 = () => conds.map(c => ({field: c.field, op: c.op, value: c.field == "trend" ? String(c.value).toUpperCase() : c.value}));
+  function drawConds() {
+    $("#sconds").innerHTML = conds.map((c, i) => `<div class="row" style="margin-bottom:6px"><select data-f="${i}">${Object.entries(F).map(([k, l]) => `<option value="${k}" ${c.field == k ? "selected" : ""}>${l}</option>`).join("")}</select><select data-o="${i}">${OPS.map(([o, l]) => `<option value="${o}" ${c.op == o ? "selected" : ""}>${l}</option>`).join("")}</select><input data-v="${i}" size="9" inputmode="decimal" value="${esc(c.value)}"><button class="ghost" data-x="${i}">✕</button></div>`).join("");
+    $("#sconds").querySelectorAll("[data-f]").forEach(e => e.onchange = () => { conds[+e.dataset.f].field = e.value; }); $("#sconds").querySelectorAll("[data-o]").forEach(e => e.onchange = () => { conds[+e.dataset.o].op = e.value; });
+    $("#sconds").querySelectorAll("[data-v]").forEach(e => e.oninput = () => { conds[+e.dataset.v].value = e.value; }); $("#sconds").querySelectorAll("[data-x]").forEach(e => e.onclick = () => { conds.splice(+e.dataset.x, 1); drawConds(); });
+  }
+  async function run() { try { const d = await api("/api/scan?conds=" + encodeURIComponent(JSON.stringify(conds2()))); $("#scount").textContent = d.rows.length + " coins";
+    $("#srows").innerHTML = d.rows.map(r => `<tr class="click" onclick="location.hash='#/coin/${r.symbol}'"><td>${coinCell(r.symbol)}</td><td>${pxs(r.symbol, r.price)}</td><td class="${cls(r.change_24h)}">${pct(r.change_24h, 1)}</td><td>${vols(r.symbol, r.volume_usd * (r.symbol.endsWith("INR") ? (fx.rate || 1) : 1))}</td><td>${r.spread == null ? "–" : r.spread.toFixed(2) + "%"}</td><td>${r.rsi == null ? "–" : Math.round(r.rsi)}</td><td>${r.score == null ? "–" : Math.round(r.score)}</td></tr>`).join("") || "<tr><td colspan=7 class='muted'>Nothing matches right now.</td></tr>"; } catch (e) { toast("Check the filter", e.message); } }
+  async function filters() { const d = await api("/api/filters"); $("#sfil").innerHTML = d.rows.map(f => `<div class="alrow"><span><b>${esc(f.name)}</b><div class="muted">${f.conds.map(c => esc((F[c.field] || c.field) + " " + c.op + " " + c.value)).join(" · ")}</div></span><span class="row"><button class="ghost" data-run="${f.id}">Run</button><button class="ghost ${f.alert ? "on" : ""}" data-al="${f.id}" data-on="${f.alert}">${f.alert ? "🔔 on" : "🔕 off"}</button><button class="ghost" data-del="${f.id}">✕</button></span></div>`).join("") || "<div class='muted'>No saved filters yet.</div>";
+    $("#sfil").querySelectorAll("[data-run]").forEach(b => b.onclick = () => { conds = d.rows.find(f => f.id == b.dataset.run).conds.map(c => Object.assign({}, c)); drawConds(); run(); });
+    $("#sfil").querySelectorAll("[data-al]").forEach(b => b.onclick = async () => { await api("/api/filters/alert", {id: b.dataset.al, on: b.dataset.on == "1" ? 0 : 1}); filters(); });
+    $("#sfil").querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("/api/filters/delete", {id: b.dataset.del}); filters(); }); }
+  const d0 = await api("/api/filters"); F = d0.fields;
+  $("#spre").innerHTML = Object.keys(PRE).map(n => `<button class="chip" data-p="${n}">${n}</button>`).join("");
+  $("#spre").querySelectorAll("[data-p]").forEach(b => b.onclick = () => { conds = PRE[b.dataset.p].map(([f, o, v]) => ({field: f, op: o, value: v})); drawConds(); run(); });
+  $("#sadd").onclick = () => { conds.push({field: "rsi", op: "<=", value: "35"}); drawConds(); }; $("#srun").onclick = run;
+  $("#ssave").onclick = async () => { try { await api("/api/filters/add", {name: $("#sname").value || "My filter", conds: conds2(), alert: $("#salert").checked}); toast("Saved", "The filter is saved."); filters(); } catch (e) { toast("Could not save", e.message); } };
+  drawConds(); filters(); run(); setTimer(run, 15000);
+}
+
+async function pageCompare() {
+  let list = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]; try { list = JSON.parse(localStorage.getItem("naxis_cmp") || "null") || list; } catch (e) { /* defaults */ }
+  $("#view").innerHTML = `<h1>Compare coins</h1><div class="sub">Each coin's price change over the last 24 hours on one chart, so you can see which is stronger. Correlation shows how closely a coin follows Bitcoin (1 = moves the same way, 0 = independent).</div>
+  <div class="card"><div class="row"><input id="c1" size="11"><input id="c2" size="11"><input id="c3" size="11"><input id="c4" size="11" placeholder="optional"><button id="cgo">Compare</button></div><canvas id="ccv" class="pcv" style="height:260px;margin-top:10px"></canvas><div id="cleg" class="row" style="margin-top:8px"></div></div>`;
+  list.forEach((v, i) => { $("#c" + (i + 1)).value = v; });
+  async function go() { const syms = [1, 2, 3, 4].map(i => $("#c" + i).value.trim().toUpperCase()).filter(Boolean); try { localStorage.setItem("naxis_cmp", JSON.stringify(syms)); } catch (e) { /* blocked */ }
+    const d = await api("/api/compare?symbols=" + encodeURIComponent(syms.join(","))); drawLines($("#ccv"), d.rows.map((r, i) => ({pts: r.series, color: SERIES_COL[i % 4]})), {empty: "Not enough candles for these coins yet."});
+    $("#cleg").innerHTML = d.rows.map((r, i) => `<span class="hc"><i style="color:${SERIES_COL[i % 4]}">●</i><b>${esc(r.symbol)}</b><b class="${cls(r.change)}">${r.change == null ? "–" : pct(r.change, 2)}</b><i>vs BTC</i><b>${r.corr_btc == null ? "–" : r.corr_btc.toFixed(2)}</b></span>`).join(""); }
+  $("#cgo").onclick = go; await go(); setTimer(go, 30000);
+}
+
+async function pageTrader() {
+  const inr = v => (v < 0 ? "-" : "") + "₹" + Math.abs(v).toLocaleString(undefined, {maximumFractionDigits: 0});
+  $("#view").innerHTML = `<h1>NAXIS Trader</h1><div class="sub">An AI that practises on paper all day, learns what really worked, and takes an exam you set. Only if it passes and you approve does it tell you what to buy and sell. It never trades your money: you follow its signals by hand.</div><div id="tr"></div>`;
+  let editing = false;
+  async function draw() {
+    const d = await api("/api/agent"), ex = d.exam, st = d.settings, m = ex.metrics;
+    const TXT = {collecting: `Collecting data. It needs about 300 judged observations before it can learn anything (${ex.labeled} so far). It watches the top coins every 10 minutes and follows each one to see what happened.`, learning: "Learning and practising on paper. It has not passed your exam yet.", ready: "🎓 It passed your exam! Review the results below. If you approve, it starts sending BUY and SELL notifications.", live: "Live signals are ON. When it buys on paper you get a BUY notification, and a SELL notification when it sells. You decide whether to follow.", paused: "⏸ Paused: " + (st.pause_reason || "") };
+    const BADGE = {collecting: "COLLECTING", learning: "LEARNING", ready: "PASSED", live: "LIVE SIGNALS", paused: "PAUSED"};
+    const nowTrade = d.open.length ? d.open.map(t => `<div class="mrow"><b>${esc(t.symbol)}</b><span class="muted">in at ${pxs(t.symbol, t.entry)} · stop ${pxs(t.symbol, t.stop)} · target ${pxs(t.symbol, t.target)}</span><span class="lchip caution">HOLD / WAIT</span><span class="muted mr-end">${ago(t.ts)}</span></div>`).join("") : `<div class="mrow"><span class="lchip caution">WAIT</span><span class="muted">${ex.rules ? "No coin matches a trusted rule right now." : "No trusted rule yet, so it is not trading."}</span></div>`;
+    $("#tr").innerHTML = `<div class="card trhead ${ex.state}"><div class="row" style="justify-content:space-between;align-items:center"><div><span class="trbadge ${ex.state}">${BADGE[ex.state]}</span><div style="margin-top:8px">${esc(TXT[ex.state])}</div></div>
+      <div class="row">${ex.state == "ready" ? '<button id="tap">Approve signals</button>' : ""}${ex.state == "paused" ? '<button id="tres">Resume</button>' : ""}${(ex.state == "live" || ex.state == "paused") ? '<button class="ghost" id="trev">Turn signals off</button>' : ""}</div></div>
+      ${d.stale ? '<div class="note" style="margin-top:8px">Prices look stale, so it is not opening new trades.</div>' : ""}</div>
+    <div class="grid two" style="margin-top:14px"><div class="card"><h2>The exam (pass marks are yours)</h2>${ex.criteria.map(c => `<div class="chk ${c.ok ? "ok" : "bad"}"><i>${c.ok ? "✔" : "✖"}</i><div><b>${esc(c.label)}</b><div class="muted">now ${c.value == null ? "–" : c.value} · needs ${esc(c.need)}</div></div></div>`).join("")}
+      <div class="muted" style="margin-top:8px">All of them must pass. Random entries win about ${Math.round(d.obs.judged ? d.obs.up_a / d.obs.judged * 100 : 0)}% on the 1-hour style; you need about ${Math.round(d.breakeven_a)}% just to cover fees, GST and TDS.</div></div>
+    <div class="card"><h2>Right now</h2>${nowTrade}<h2 style="margin-top:14px">Paper wallet</h2><div class="tiles">${[["Equity", inr(d.equity), cls(d.equity - st.wallet)], ["Return", pct(m.ret, 2), cls(m.ret)], ["Trades", m.n, ""], ["Win rate", m.win == null ? "–" : Math.round(m.win * 100) + "%", ""], ["Profit factor", m.pf == null ? "–" : m.pf.toFixed(2), ""], ["Worst drop", m.dd.toFixed(1) + "%", ""]].map(([t, v, c]) => `<div class="tile"><span>${t}</span><b class="${c}">${v}</b></div>`).join("")}</div><canvas id="trcv" class="pcv" style="margin-top:10px"></canvas></div></div>
+    <div class="card" style="margin-top:14px"><h2>What it has learned</h2><div class="muted">${d.obs.total} observations, ${d.obs.judged} judged, ${d.rules.length} trusted rule${d.rules.length == 1 ? "" : "s"}, ${d.dropped} dropped. A rule is trusted only if it was profitable on older data and still on newer data it never used to find the rule.</div>
+      ${d.rules.map(r => `<div class="chk ok"><i>✔</i><div><b>${esc(r.text)}</b><div class="muted">${esc(d.configs[r.cfg].label)} · found in ${r.n} cases: ${Math.round(r.win_rate * 100)}% won, average ${pct(r.avg_net * 100, 2)} · on newer data ${r.val_n} cases, ${Math.round(r.val_win * 100)}% won, average ${pct(r.val_avg * 100, 2)}</div></div></div>`).join("") || "<div class='muted' style='margin-top:8px'>Nothing has passed yet. That is a normal and honest answer: most patterns are luck, and fees (about 2.2%) make small edges disappear.</div>"}</div>
+    <div class="card" style="margin-top:14px"><h2>Signals</h2>${d.signals.map(s => `<div class="mrow"><span class="lchip ${s.action == "BUY" ? "go" : s.action == "SELL" ? "avoid" : "caution"}">${s.action}</span><span class="setwhy" style="white-space:normal">${esc(fx.mode == "INR" ? atext({message: s.text, symbol: s.symbol}) : s.text)}</span><span class="muted mr-end">${ago(s.ts)}</span>${s.action == "BUY" && !s.followed ? `<button class="ghost" data-fol="${s.id}">I bought this</button>` : s.followed ? '<span class="muted">followed</span>' : ""}</div>`).join("") || "<div class='muted'>No signals yet. Signals appear only after you approve it.</div>"}</div>
+    <div class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><h2>Settings</h2><button class="ghost" id="tset">${editing ? "Hide" : "Show"}</button></div>${editing ? `<div class="muted" style="margin-bottom:8px">Your own money for sizing the signals (rupees) and how much of it you accept losing on one trade. The paper wallet and pass marks are below.</div>
+      <div class="row"><label class="muted">Your budget ₹ <input id="u1" size="9" value="${st.user_budget}"></label><label class="muted">Risk % per trade <input id="u2" size="4" value="${st.user_risk}"></label><label class="muted">Paper wallet ₹ <input id="u3" size="9" value="${st.wallet}"></label><label class="muted">Max open <input id="u4" size="3" value="${st.max_open}"></label></div>
+      <div class="row" style="margin-top:8px"><label class="muted">Min trades <input id="e1" size="4" value="${st.min_trades}"></label><label class="muted">Min days <input id="e2" size="3" value="${st.min_days}"></label><label class="muted">Min profit factor <input id="e3" size="4" value="${st.min_pf}"></label><label class="muted">Max drop % <input id="e4" size="4" value="${st.max_dd}"></label><label class="muted">Min edge % <input id="e5" size="4" value="${st.min_edge}"></label><label class="muted">Moods <input id="e6" size="3" value="${st.min_moods}"></label></div>
+      <div class="row" style="margin-top:8px"><label class="row"><input type="checkbox" id="u5" ${st.on ? "checked" : ""}> Paper trading on</label><button id="tsave">Save</button></div>` : ""}</div>
+    <div class="muted" style="margin:10px 4px">NAXIS Trader is a statistics engine, not magic. Learning from the past can find patterns that do not repeat, and trading always risks loss. Signals are not advice. NAXIS never places orders and never touches your money. Start small if you follow it.</div>`;
+    drawLines($("#trcv"), [{pts: d.curve.map((p, i) => [p[0] || (d.curve[1] ? d.curve[1][0] - 60 : 0), p[1]]), color: d.equity >= st.wallet ? "#22b573" : "#ef4a5b"}], {empty: "The wallet curve starts after its first closed trade.", fmt: v => "₹" + Math.round(v).toLocaleString()});
+    const act = (id, url, msg) => { const b = $(id); if (b) b.onclick = async () => { try { await api(url, {}); toast(msg, ""); draw(); } catch (e) { toast("Not possible", e.message); } }; };
+    act("#tap", "/api/agent/approve", "Approved: signals are on"); act("#tres", "/api/agent/resume", "Resumed"); act("#trev", "/api/agent/revoke", "Signals are off");
+    $("#tset").onclick = () => { editing = !editing; draw(); };
+    if ($("#tsave")) $("#tsave").onclick = async () => { try { await api("/api/agent/settings", {user_budget: $("#u1").value, user_risk: $("#u2").value, wallet: $("#u3").value, max_open: $("#u4").value, min_trades: $("#e1").value, min_days: $("#e2").value, min_pf: $("#e3").value, max_dd: $("#e4").value, min_edge: $("#e5").value, min_moods: $("#e6").value, on: $("#u5").checked ? 1 : 0}); toast("Saved", ""); editing = false; draw(); } catch (e) { toast("Could not save", e.message); } };
+    document.querySelectorAll("[data-fol]").forEach(b => b.onclick = async () => { try { await api("/api/agent/followed", {id: b.dataset.fol}); toast("Added to Portfolio", "Your real result will be compared with the paper trader."); draw(); } catch (e) { toast("Set your budget first", e.message); } });
+  }
+  await draw(); setTimer(() => { if (!editing) draw(); }, 15000);
+}
+
+async function pageLab() {
+  $("#view").innerHTML = `<h1>Lab: test and practise</h1><div class="sub">Find out what works before it costs you anything. Backtest replays a rule on saved history, the auto paper account practises with pretend money, and calibration checks whether NAXIS's percentages can be trusted.</div>
+  <div class="card tabcard labcard" id="ltab"><div class="tabs"><button data-t="bt">Backtest</button><button data-t="auto">Auto paper account</button><button data-t="cal">Calibration</button></div>
+  <div class="tabpane" data-p="bt"><div class="row"><select id="bs"><option value="momentum">Momentum rule (your alerts)</option><option value="sweep">Liquidity sweep reclaim</option><option value="oversold">Oversold bounce (RSI)</option></select><label class="muted">Gain % <input id="bg" size="4" value="2"></label><label class="muted">in minutes <select id="bw"><option>5</option><option>10</option><option>15</option></select></label><label class="muted">Coins <select id="bc"><option>10</option><option selected>30</option><option>60</option></select></label><button id="brun">Run backtest</button></div>
+    <div class="muted" style="margin:6px 0">Uses the 5-minute candles saved in NAXIS (Learning, Download history loads more). Every signal is judged: +4% before -2% within 60 minutes, fees counted.</div><div id="bres"></div></div>
+  <div class="tabpane" data-p="auto"><div id="ares"></div></div>
+  <div class="tabpane" data-p="cal"><div class="row"><select id="cs2"><option value="model">Model</option><option value="flow">Flow</option><option value="baseline">Baseline</option></select></div><div id="cres" style="margin-top:8px"></div></div></div>`;
+  tabify($("#ltab"), "lab");
+  const inr = v => (v < 0 ? "-" : "") + "₹" + Math.abs(v).toLocaleString(undefined, {maximumFractionDigits: 0});
+  $("#brun").onclick = async () => { const b = $("#brun"); b.disabled = true; b.textContent = "Running…"; $("#bres").innerHTML = "<div class='skel' style='height:80px'></div>";
+    try { const r = await api(`/api/backtest?strategy=${$("#bs").value}&gain=${$("#bg").value}&window=${$("#bw").value}&coins=${$("#bc").value}`);
+      $("#bres").innerHTML = `<div class="tiles">${[["Trades", r.trades, ""], ["Win rate", r.win_rate == null ? "–" : Math.round(r.win_rate * 100) + "%", ""], ["Average per trade", r.avg_net_pct == null ? "–" : pct(r.avg_net_pct, 2), cls(r.avg_net_pct)], ["Profit factor", r.profit_factor == null ? "–" : r.profit_factor.toFixed(2), ""], ["Longest losing run", r.max_losing_streak, ""], ["Hit / stop / timeout", r.up + " / " + r.down + " / " + r.expired, ""]].map(([t, v, c]) => `<div class="tile"><span>${t}</span><b class="${c}">${v}</b></div>`).join("")}</div>
+        <canvas id="bcv" class="pcv" style="margin-top:10px"></canvas><div class="muted">Cumulative result of every trade in order, in percent after fees.</div>${r.warnings.map(w => `<div class="note" style="margin-top:8px">${esc(w)}</div>`).join("")}
+        ${r.best.length ? `<div class="muted" style="margin-top:8px">Best coins: ${r.best.map(x => esc(x.symbol) + " " + pct(x.avg, 1) + " (" + x.n + ")").join(", ")}${r.worst.length ? " · Worst: " + r.worst.map(x => esc(x.symbol) + " " + pct(x.avg, 1) + " (" + x.n + ")").join(", ") : ""}</div>` : ""}`;
+      drawLines($("#bcv"), [{pts: r.curve, color: r.avg_net_pct >= 0 ? "#22b573" : "#ef4a5b"}], {empty: "No trades were found for this rule.", fmt: v => v.toFixed(0) + "%"});
+    } catch (e) { $("#bres").innerHTML = `<div class="note">${esc(e.message)}</div>`; } b.disabled = false; b.textContent = "Run backtest"; };
+  async function auto() { const a = await api("/api/auto"), st = a.settings;
+    $("#ares").innerHTML = `<div class="muted" style="margin-bottom:8px">A pretend wallet that follows the signals you choose, sizes each trade by your risk %, and counts fees. Nothing touches an exchange. Judge a rule here for weeks before trusting it with real money.</div>
+      <div class="row"><label class="row"><input type="checkbox" id="aon" ${st.on ? "checked" : ""}> Account on</label><label class="muted">Start ₹ <input id="ast" size="8" value="${st.start}"></label><label class="muted">Risk % per trade <input id="arp" size="4" value="${st.risk_pct}"></label><label class="muted">Follow <select id="aso"><option value="momentum">Momentum alerts</option><option value="setups">GO setups</option><option value="both">Both</option></select></label>
+      <label class="muted">Stop % <input id="asp" size="4" value="${st.stop_pct}"></label><label class="muted">Target % <input id="atp" size="4" value="${st.target_pct}"></label><button id="asv">Save</button></div>
+      <div class="tiles" style="margin-top:10px">${[["Equity", inr(a.equity), cls(a.equity - a.start)], ["Return", pct(a.return_pct, 2), cls(a.return_pct)], ["Closed trades", a.trades, ""], ["Win rate", a.win_rate == null ? "–" : Math.round(a.win_rate * 100) + "%", ""], ["Average trade", a.avg_pnl == null ? "–" : inr(a.avg_pnl), cls(a.avg_pnl)], ["Open now", a.open.length, ""]].map(([t, v, c]) => `<div class="tile"><span>${t}</span><b class="${c}">${v}</b></div>`).join("")}</div>
+      <canvas id="acv" class="pcv" style="margin-top:10px"></canvas>
+      <h3>Open trades</h3>${a.open.map(t => `<div class="mrow"><b>${esc(t.symbol)}</b><span class="muted">in at ${pxs(t.symbol, t.entry)} · stop ${pxs(t.symbol, t.stop)} · target ${pxs(t.symbol, t.target)}</span><span class="muted mr-end">${ago(t.ts)}</span></div>`).join("") || "<div class='muted'>None.</div>"}
+      <h3>Recent trades</h3>${a.recent.map(t => `<div class="mrow"><b>${esc(t.symbol)}</b><span class="${cls(t.pnl)}">${inr(t.pnl)}</span><span class="muted">${esc(t.source)}</span><span class="muted mr-end">${ago(t.exit_ts)}</span></div>`).join("") || "<div class='muted'>No closed trades yet.</div>"}`;
+    $("#aso").value = st.source; drawLines($("#acv"), [{pts: a.curve.map(p => [p[0] || (a.curve[1] ? a.curve[1][0] - 60 : 0), p[1]]), color: a.equity >= a.start ? "#22b573" : "#ef4a5b"}], {empty: "The equity curve starts after the first closed trade.", fmt: v => "₹" + Math.round(v).toLocaleString()});
+    $("#asv").onclick = async () => { try { await api("/api/auto/settings", {on: $("#aon").checked ? 1 : 0, start: $("#ast").value, risk_pct: $("#arp").value, source: $("#aso").value, stop_pct: $("#asp").value, target_pct: $("#atp").value}); toast("Saved", "Auto paper account updated."); auto(); } catch (e) { toast("Could not save", e.message); } }; }
+  async function cal() { const c = await api("/api/calibration?source=" + $("#cs2").value);
+    $("#cres").innerHTML = `<div class="muted">${c.n} judged predictions. ${esc(c.verdict)}${c.brier != null ? " Brier score " + c.brier.toFixed(3) + " (lower is better, 0.25 is a coin toss)." : ""}</div><table style="margin-top:8px"><thead><tr><th>NAXIS said</th><th>Predictions</th><th>Really reached +4% first</th><th></th></tr></thead><tbody>${c.bins.filter(b => b.n).map(b => `<tr><td>${Math.round(b.lo * 100)}-${Math.round(b.hi * 100)}%</td><td>${b.n}</td><td>${Math.round(b.actual * 100)}%</td><td><div class="split" style="width:120px"><i class="${b.actual >= b.pred ? "g" : "r"}" style="width:${Math.round(b.actual * 100)}%"></i></div></td></tr>`).join("") || "<tr><td colspan=4 class='muted'>No judged predictions yet.</td></tr>"}</tbody></table><div class="muted" style="margin-top:8px">If the middle column is close to what NAXIS said, the percentages are honest. Far apart means they are not.</div>`; }
+  $("#cs2").onchange = cal; auto(); cal();
+}
+
+async function pageTax() {
+  let fy = "";
+  $("#view").innerHTML = `<h1>Tax report (India)</h1><div class="sub">An estimate built from your closed positions in Portfolio. It is not tax advice: check it with a tax professional before filing. Amounts here are always in rupees.</div>
+  <div class="row" style="margin-bottom:10px"><label class="muted">Financial year <select id="tfy"></select></label></div><div class="tiles" id="tsum"></div>
+  <div class="card" style="margin-top:14px"><h2>Rules used (you can edit them)</h2><div class="row"><label class="muted">Tax % <input id="tr" size="5" inputmode="decimal"></label><label class="muted">Cess % <input id="tc" size="5" inputmode="decimal"></label><label class="muted">TDS % <input id="tdsr" size="5" inputmode="decimal"></label><button id="tsv">Save</button></div>
+  <ul class="muted" style="margin:8px 0 0 18px;padding:0"><li>Each sale is taxed on its own gain at a flat rate, plus cess. Only the price you paid is deducted: fees and GST are not.</li><li>A loss on one sale cannot be set against gains from other sales or other income, and cannot be carried forward. So losses add nothing here.</li><li>The exchange deducts TDS on the sale value. It counts as tax already paid, so what you still owe is tax minus TDS (a negative number means TDS exceeded the tax).</li><li>Checked against India's rules for 2026 (30%, 1% TDS, unchanged by Budget 2026-27). Surcharge is not included. Edit the numbers above if the rules change.</li></ul></div>
+  <div class="card" style="margin-top:14px"><h2>Sales in this year</h2><div class="tablewrap"><table><thead><tr><th>Sold on</th><th>Coin</th><th>Quantity</th><th>Cost ₹</th><th>Sale ₹</th><th>Gain ₹</th><th>Tax ₹</th></tr></thead><tbody id="trw"></tbody></table></div></div>
+  <div class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><h2>For your accountant</h2><button class="ghost" id="tcp">Copy</button></div><textarea id="tcsv" readonly rows="6" style="width:100%"></textarea></div>`;
+  const inr = v => (v < 0 ? "-" : "") + "₹" + Math.abs(v).toLocaleString(undefined, {maximumFractionDigits: 2});
+  async function draw() {
+    const d = await api("/api/tax" + (fy ? "?fy=" + fy : "")), sm = d.summary; fy = d.fy;
+    $("#tfy").innerHTML = (d.years.length ? d.years : [d.fy]).map(y => `<option ${y == d.fy ? "selected" : ""}>${y}</option>`).join("");
+    $("#tsum").innerHTML = [["Sales value", inr(sm.sales), ""], ["Gains (taxable)", inr(sm.gains), "up"], ["Losses (not deductible)", inr(sm.losses), sm.losses < 0 ? "down" : ""], ["Tax incl. cess", inr(sm.tax), ""], ["TDS already deducted", inr(sm.tds), ""], [sm.net >= 0 ? "Still to pay" : "TDS above tax", inr(Math.abs(sm.net)), sm.net > 0 ? "down" : "up"]].map(([t, v, c]) => `<div class="tile"><span>${t}</span><b class="${c}">${v}</b></div>`).join("");
+    if (!$("#tr").dataset.set) { $("#tr").value = d.settings.rate; $("#tc").value = d.settings.cess; $("#tdsr").value = d.settings.tds; $("#tr").dataset.set = 1; }
+    $("#trw").innerHTML = d.rows.map(r => `<tr><td>${dstr(r.closed_ts)}</td><td>${esc(r.symbol)}${r.estimated ? ' <span class="tag warn" title="No saved USDT/INR rate for this trade, today\'s rate was used">est.</span>' : ""}</td><td>${num(r.qty, 6)}</td><td>${inr(r.buy_inr)}</td><td>${inr(r.sell_inr)}</td><td class="${cls(r.gain_inr)}">${inr(r.gain_inr)}</td><td>${inr(r.tax_inr)}</td></tr>`).join("") || "<tr><td colspan=7 class='muted'>No closed positions in this year yet. Sell a position in Portfolio to see it here.</td></tr>";
+    const q = v => '"' + String(v).replace(/"/g, '""') + '"', iso = t => new Date(t * 1000).toISOString().slice(0, 10);
+    $("#tcsv").value = "Date sold,Coin,Quantity,Date bought,Cost (INR),Sale value (INR),Gain (INR),Tax incl. cess (INR),TDS (INR),Rate saved at trade\n" + d.rows.map(r => [iso(r.closed_ts), q(r.symbol), r.qty, iso(r.opened_ts), r.buy_inr.toFixed(2), r.sell_inr.toFixed(2), r.gain_inr.toFixed(2), r.tax_inr.toFixed(2), r.tds_inr.toFixed(2), r.estimated ? "estimated" : "saved"].join(",")).join("\n");
+    $("#tfy").onchange = () => { fy = $("#tfy").value; draw(); };
+  }
+  $("#tsv").onclick = async () => { try { await api("/api/tax/settings", {rate: $("#tr").value, cess: $("#tc").value, tds: $("#tdsr").value}); toast("Saved", "Tax rules updated."); draw(); } catch (e) { toast("Could not save", e.message); } };
+  $("#tcp").onclick = async () => { const t = $("#tcsv"); try { await navigator.clipboard.writeText(t.value); } catch (e) { t.select(); document.execCommand("copy"); } toast("Copied", "Paste it into a spreadsheet or send it to your accountant."); };
+  await draw(); setTimer(draw, 20000);
 }
 
 async function pagePredictions() {
@@ -311,7 +531,7 @@ async function pagePredictions() {
   async function draw() {
     const a = await api("/api/accuracy");
     const card = (t, r) => `<div class="card"><h2>${t}</h2><div class="big">${r.n}</div><div class="muted">judged · ${r.pending} waiting<br>exact-label accuracy ${r.accuracy == null ? "–" : Math.round(r.accuracy * 100) + "%"}<br>strong UP signals ${r.up_signals}, right ${r.up_precision == null ? "–" : Math.round(r.up_precision * 100) + "%"}<br>avg net result per UP signal ${r.ev_net == null ? "–" : pct(r.ev_net * 100)}</div></div>`;
-    $("#ac").innerHTML = card("Model", a.model) + card("Flow: model + order book + momentum", a.flow) + card("Baseline (no skill)", a.baseline) + card("Brain opinions", a.brain);
+    $("#ac").innerHTML = card("Model", a.model) + card("Flow: model + order book + momentum", a.flow) + card("Baseline (no skill)", a.baseline);
     $("#cal").innerHTML = a.model.calibration.length ? `<table><thead><tr><th>Model said</th><th>Cases</th><th>Average predicted</th><th>Actually happened</th></tr></thead>${a.model.calibration.map(c => `<tr><td>${c.range}</td><td>${c.n}</td><td>${Math.round(c.predicted * 100)}%</td><td>${Math.round(c.actual * 100)}%</td></tr>`).join("")}</table>` : "<span class='muted'>Not enough judged predictions yet.</span>";
     const r = (await api("/api/predictions")).rows;
     $("#pr").innerHTML = r.map(p => `<tr title="${esc(p.reasons)}"><td>${ago(p.ts)}</td><td><a href="#/coin/${p.symbol}">${esc(p.symbol)}</a></td><td>${p.source}</td><td>${Math.round(p.p_up * 100)}%</td><td>${Math.round(p.p_down * 100)}%</td><td>${Math.round(p.p_expired * 100)}%</td><td>${p.label}</td><td class="${p.outcome == p.label ? "up" : p.outcome ? "down" : "muted"}">${p.outcome || "waiting"}</td></tr>`).join("");
@@ -355,16 +575,38 @@ async function pageAlerts() {
 }
 
 async function pageSettings() {
-  $("#view").innerHTML = `<h1>Settings and health</h1><div class="sub">Everything runs on this PC. Nothing leaves it except public market and news requests.</div><div class="grid" id="sg"></div>`;
+  $("#view").innerHTML = `<h1>Settings and health</h1><div class="sub">Everything runs on this PC. Nothing leaves it except public market and news requests.</div><div class="grid" id="sprefs"></div><div class="grid" id="sg" style="margin-top:14px"></div>`;
+  (async () => {
+    const [p, g] = await Promise.all([api("/api/prefs"), api("/api/guard")]);
+    if (!$("#sprefs")) return;
+    $("#sprefs").innerHTML = `<div class="card"><h2>Quiet hours and mute</h2><div class="muted" style="margin-bottom:8px">During quiet hours and for muted coins, alerts are saved silently. Price alarms, stop-losses and risk guards always stay loud.</div>
+      <div class="row"><label class="muted">Quiet from <input id="qs" type="time" value="${esc(p.quiet_start || "")}"></label><label class="muted">to <input id="qe" type="time" value="${esc(p.quiet_end || "")}"></label></div>
+      <div class="row" style="margin-top:8px"><input id="mc" style="flex:1" placeholder="Muted coins, e.g. DOGEUSDT, SHIBUSDT" value="${esc(p.muted_coins || "")}"></div>
+      <div class="row" style="margin-top:8px"><label class="muted">Daily summary at <input id="sm" type="time" value="${esc(p.summary_time || "")}"></label><button id="qsv">Save</button></div>${p.quiet_now ? '<div class="muted" style="margin-top:6px">Quiet hours are on right now.</div>' : ""}</div>
+      <div class="card"><h2>Safe play (risk guard)</h2><div class="muted" style="margin-bottom:8px">NAXIS shows AVOID and warns when you reach these. 0 switches a limit off.</div>
+      <div class="row"><label class="muted">Max open positions <input id="gm" size="4" value="${g.settings.max_open}"></label><label class="muted">Daily loss limit ₹ <input id="gl" size="8" value="${g.settings.loss_limit_inr}"></label><button id="gsv">Save</button></div>
+      <div class="muted" style="margin-top:6px">Today: ${g.open} open, result ${g.pnl_today_inr >= 0 ? "+" : "-"}₹${Math.abs(Math.round(g.pnl_today_inr)).toLocaleString()}.${g.blocked ? " <b class='down'>" + esc(g.reasons.join(" ")) + "</b>" : ""}</div></div>
+      <div class="card"><h2>Telegram (optional)</h2><div class="muted" style="margin-bottom:8px">Send important alerts to Telegram too. Make a bot with @BotFather, paste its token and your chat id. The token stays on this device.</div>
+      <div class="row"><input id="tt" size="22" placeholder="${p.tg_has_token ? "Token saved (type to replace)" : "Bot token"}" type="password"><input id="tc2" size="12" placeholder="Chat id" value="${esc(p.tg_chat || "")}"></div>
+      <div class="row" style="margin-top:8px"><button id="tsv2">Save</button><button class="ghost" id="ttest">Send test</button></div>${p.tg_error ? `<div class="note" style="margin-top:8px">Last error: ${esc(p.tg_error)}</div>` : ""}</div>
+      <div class="card"><h2>Privacy</h2><label class="row"><input type="checkbox" id="phide" ${document.documentElement.classList.contains("hide-money") ? "checked" : ""}> Hide amounts (blurs profit, loss and values; also the 👁 button at the top)</label>
+      <div class="row" style="margin-top:10px"><input id="pn" type="password" inputmode="numeric" placeholder="New PIN (4 to 8 digits)" size="16"><button id="pnset">${hasPin() ? "Change PIN" : "Set PIN"}</button>${hasPin() ? '<button class="ghost" id="pnoff">Remove PIN</button>' : ""}</div>
+      <div class="muted" style="margin-top:6px">A PIN keeps casual viewers out of the app on this device. It is a convenience lock, not strong security.</div></div>`;
+    $("#qsv").onclick = async () => { try { await api("/api/prefs", {quiet_start: $("#qs").value, quiet_end: $("#qe").value, muted_coins: $("#mc").value, summary_time: $("#sm").value}); toast("Saved", "Alert preferences saved."); } catch (e) { toast("Could not save", e.message); } };
+    $("#gsv").onclick = async () => { try { await api("/api/guard/settings", {max_open: $("#gm").value, loss_limit_inr: $("#gl").value}); toast("Saved", "Risk guard updated."); } catch (e) { toast("Could not save", e.message); } };
+    $("#tsv2").onclick = async () => { try { await api("/api/prefs", {tg_token: $("#tt").value, tg_chat: $("#tc2").value}); toast("Saved", "Telegram details saved."); } catch (e) { toast("Could not save", e.message); } };
+    $("#ttest").onclick = async () => { try { await api("/api/telegram/test", {}); toast("Sent", "Check Telegram."); } catch (e) { toast("Telegram", e.message); } };
+    $("#phide").onchange = e => setHide(e.target.checked);
+    $("#pnset").onclick = async () => { const v = $("#pn").value.trim(); if (!/^\d{4,8}$/.test(v)) return toast("PIN", "Use 4 to 8 digits."); await setPin(v); toast("PIN set", "NAXIS will ask for it when it opens."); };
+    if ($("#pnoff")) $("#pnoff").onclick = () => { try { localStorage.removeItem("naxis_pin"); } catch (e) { /* blocked */ } toast("PIN removed", ""); };
+  })();
   async function draw() {
     const [h, s] = await Promise.all([api("/api/health"), api("/api/settings")]);
     const jobs = Object.entries(h.jobs).map(([k, v]) => `<tr><td>${k}</td><td class="${v.ok ? "up" : "down"}">${v.ok ? "ok" : "failing"}</td><td>${ago(v.ts)}</td><td class="muted">${esc(v.error || "")}</td></tr>`).join("") || "<tr><td colspan=4 class='muted'>Monitor not running (started with --no-monitor).</td></tr>";
     $("#sg").innerHTML = `<div class="card"><h2>Background jobs</h2><table><tbody>${jobs}</tbody></table></div>
     <div class="card"><h2>Data health</h2><div>Market data age: <b class="${h.data_age_sec != null && h.data_age_sec < 60 ? "up" : "down"}">${h.data_age_sec == null ? "no data" : h.data_age_sec + "s"}</b></div><div>Invalid rows rejected: ${h.rejected_rows}</div><div>Database: ${h.db_mb} MB · NAXIS memory: ${h.memory_mb} MB</div><div>Active model: ${h.active_model || "none"} · alert level ${h.alert_p_up == null ? "none" : h.alert_p_up}</div><h2 style="margin-top:12px">Recent problems</h2>${h.issues.map(i => `<div class="muted">${ago(i.ts)} ${esc(i.source)}: ${esc(i.detail)}</div>`).join("") || "<div class='muted'>None</div>"}</div>
-    <div class="card"><h2>Brain (local language model)</h2><div>Status: <b class="${s.brain.running ? "up" : "warn"}">${s.brain.running ? "running" : "not running"}</b></div><div class="muted">Models: ${esc(s.brain.models.join(", ") || "none")}</div><div class="row" style="margin-top:8px"><input id="bm" value="${esc(s.brain_model)}"><button id="bs">Save model name</button></div><div class="muted" style="margin-top:8px">Run <code>python -m app.cli hardware</code> first to see if your PC can run it. Nothing is downloaded automatically.</div></div>
     <div class="card"><h2>Watchlist</h2><div>${s.watchlist.map(w => `<span class="tag">${esc(w)}</span> `).join("") || "<span class='muted'>Empty. Use Watch on a coin page.</span>"}</div></div>
     <div class="card"><h2>Backups</h2><button id="bk">Back up the database now</button><div class="muted" style="margin-top:8px">${s.backups.map(esc).join("<br>") || "No backups yet. NAXIS makes one daily while running."}</div></div>`;
-    $("#bs").onclick = async () => { await api("/api/settings", {brain_model: $("#bm").value}); toast("Saved", ""); };
     $("#bk").onclick = async () => { const r = await api("/api/backup", {}); toast("Backup saved", r.file); draw(); };
   }
   await draw(); setTimer(draw, 10000);
@@ -435,26 +677,37 @@ async function pageAlarms() {
     try { await api("/api/alarms/add", {symbol: sy, price: v / conv(sy), direction: $("#ad").value, note: $("#an").value}); toast("Alarm set", sy); $("#ap").value = ""; draw(); } catch (e) { toast("Could not set the alarm", e.message); } };
   async function draw() {
     const d = await api("/api/alarms");
-    $("#aa").innerHTML = d.active.map(a => `<div class="alrow"><span><a href="#/coin/${a.symbol}"><b>${esc(a.symbol)}</b></a> ${a.direction == "above" ? "▲ rises to" : "▼ falls to"} <b>${pxs(a.symbol, a.price)}</b><div class="muted">set ${ago(a.created_ts)} at ${pxs(a.symbol, a.base_price)}${a.note ? " · " + esc(a.note) : ""}</div></span><button class="ghost" data-del="${a.id}">✕</button></div>`).join("") || "<div class='muted'>No active alarms.</div>";
+    $("#aa").innerHTML = d.active.map(a => `<div class="alrow"><span><a href="#/coin/${a.symbol}"><b>${esc(a.symbol)}</b></a> ${alarmText(a.symbol, a)}<div class="muted">set ${ago(a.created_ts)} at ${pxs(a.symbol, a.base_price)}${a.note ? " · " + esc(a.note) : ""}</div></span><button class="ghost" data-del="${a.id}">✕</button></div>`).join("") || "<div class='muted'>No active alarms.</div>";
     $("#aa").querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("/api/alarms/delete", {id: b.dataset.del}); draw(); });
     const hit = d.history.filter(a => a.status == "triggered").length; $("#asum").textContent = d.history.length ? hit + " hit · " + (d.history.length - hit) + " cancelled" : "";
-    $("#at").innerHTML = d.history.map(a => a.status == "triggered" ? `<div class="alrow"><span>✅ <a href="#/coin/${a.symbol}"><b>${esc(a.symbol)}</b></a> ${a.direction == "above" ? "rose to" : "fell to"} <b>${pxs(a.symbol, a.price)}</b><div class="muted">hit ${ago(a.triggered_ts)} at ${pxs(a.symbol, a.triggered_price)} · set ${dstr(a.created_ts)}</div></span><button class="ghost" data-del="${a.id}">✕</button></div>` :
-      `<div class="alrow"><span>⛔ <a href="#/coin/${a.symbol}"><b>${esc(a.symbol)}</b></a> ${a.direction == "above" ? "rise to" : "fall to"} <b>${pxs(a.symbol, a.price)}</b><div class="muted">cancelled ${ago(a.triggered_ts)} · set ${dstr(a.created_ts)}</div></span><button class="ghost" data-del="${a.id}">✕</button></div>`).join("") || "<div class='muted'>No history yet.</div>";
+    $("#at").innerHTML = d.history.map(a => a.status == "triggered" ? `<div class="alrow"><span>✅ <a href="#/coin/${a.symbol}"><b>${esc(a.symbol)}</b></a> ${(a.kind && a.kind != "level") ? alarmText(a.symbol, a) : (a.direction == "above" ? "rose to" : "fell to") + " <b>" + pxs(a.symbol, a.price) + "</b>"}<div class="muted">hit ${ago(a.triggered_ts)} at ${pxs(a.symbol, a.triggered_price)} · set ${dstr(a.created_ts)}</div></span><button class="ghost" data-del="${a.id}">✕</button></div>` :
+      `<div class="alrow"><span>⛔ <a href="#/coin/${a.symbol}"><b>${esc(a.symbol)}</b></a> ${(a.kind && a.kind != "level") ? alarmText(a.symbol, a) : (a.direction == "above" ? "rise to" : "fall to") + " <b>" + pxs(a.symbol, a.price) + "</b>"}<div class="muted">cancelled ${ago(a.triggered_ts)} · set ${dstr(a.created_ts)}</div></span><button class="ghost" data-del="${a.id}">✕</button></div>`).join("") || "<div class='muted'>No history yet.</div>";
     $("#aclr").onclick = async () => { await api("/api/alarms/clear", {}); draw(); };
     $("#at").querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("/api/alarms/delete", {id: b.dataset.del}); draw(); });
   }
   await draw(); setTimer(draw, 8000);
 }
 
+// ------------------------------------------------------------------ privacy: hide amounts and PIN lock
+function setHide(on) { document.documentElement.classList.toggle("hide-money", !!on); try { localStorage.setItem("naxis_hide", on ? "1" : "0"); } catch (e) { /* blocked */ } const e = $("#eye"); if (e) e.classList.toggle("on", !!on); const c = $("#phide"); if (c) c.checked = !!on; }
+const hasPin = () => { try { return !!localStorage.getItem("naxis_pin"); } catch (e) { return false; } };
+async function pinHash(t) { try { const b = new TextEncoder().encode("naxis:" + t), h = await crypto.subtle.digest("SHA-256", b); return [...new Uint8Array(h)].map(x => x.toString(16).padStart(2, "0")).join(""); } catch (e) { let h = 5381; for (const ch of "naxis:" + t) h = ((h << 5) + h + ch.charCodeAt(0)) >>> 0; return "x" + h; } }
+async function setPin(v) { try { localStorage.setItem("naxis_pin", await pinHash(v)); } catch (e) { toast("Could not save the PIN", "This browser blocks storage."); } }
+function lockNow() { if (!hasPin()) return; $("#lock").hidden = false; $("#lockin").value = ""; $("#lockmsg").textContent = ""; setTimeout(() => $("#lockin").focus(), 50); }
+async function tryUnlock() { const h = await pinHash($("#lockin").value.trim()); let ok = false; try { ok = h === localStorage.getItem("naxis_pin"); } catch (e) { /* blocked */ } if (ok) { $("#lock").hidden = true; } else { $("#lockmsg").textContent = "Wrong PIN"; $("#lockin").value = ""; $("#lock .lockbox").classList.add("shake"); setTimeout(() => $("#lock .lockbox").classList.remove("shake"), 400); } }
+let hiddenAt = 0; document.addEventListener("visibilitychange", () => { if (document.hidden) hiddenAt = Date.now(); else if (hiddenAt && Date.now() - hiddenAt > 120000) lockNow(); });
+// ------------------------------------------------------------------ ticker tape
+async function loadTape() { try { const h = await api("/api/home"), items = h.gainers.slice(0, 6).concat(h.losers.slice(0, 6)); if (!items.length) return; const one = items.map(r => `<span class="tp"><b>${esc(r.symbol.replace(/(USDT|INR)$/, ""))}</b> ${pxs(r.symbol, r.price)} <i class="${cls(r.change_24h)}">${pct(r.change_24h, 1)}</i></span>`).join("");
+  $("#tapein").innerHTML = `<span class="tp mood ${h.mood.regime}">${esc(h.mood.regime.toUpperCase())}</span>` + one + one; $("#tape").hidden = false; } catch (e) { /* tape is decoration */ } }
 // ------------------------------------------------------------------ router and alerts
-const pages = {home: pageHome, market: pageMarket, positions: pagePositions, heatmap: pageHeatmap, alarms: pageAlarms, momentum: pageMomentum, predictions: pagePredictions, news: pageNews, learning: pageLearning, alerts: pageAlerts, settings: pageSettings};
+const pages = {home: pageHome, market: pageMarket, positions: pagePositions, heatmap: pageHeatmap, alarms: pageAlarms, momentum: pageMomentum, tax: pageTax, scanner: pageScanner, trader: pageTrader, lab: pageLab, compare: pageCompare, predictions: pagePredictions, news: pageNews, learning: pageLearning, alerts: pageAlerts, settings: pageSettings};
 async function route() {
   if (timer) clearInterval(timer);
   if (window.__obTimer) clearInterval(window.__obTimer);
   const parts = (location.hash || "#/home").slice(2).split("/"), name = parts[0] || "home";
   $("#view").className = ["home", "coin", "market", "heatmap"].includes(name) ? "fit" : "";
   document.querySelectorAll("nav a[data-r], .sheet a[data-r]").forEach(a => a.classList.toggle("on", a.dataset.r == name || (name == "coin" && a.dataset.r == "market")));
-  const inMore = ["positions", "alarms", "predictions", "news", "learning", "alerts", "settings"].includes(name); const bm = $("#bm"); if (bm) bm.classList.toggle("on", inMore);
+  const inMore = ["positions", "alarms", "tax", "scanner", "trader", "lab", "compare", "predictions", "news", "learning", "alerts", "settings"].includes(name); const bm = $("#bm"); if (bm) bm.classList.toggle("on", inMore);
   try { name == "coin" ? await pageCoin(decodeURIComponent(parts[1] || "")) : await (pages[name] || pageHome)(); }
   catch (e) { $("#view").innerHTML = "<div class='note'>Could not load this page: " + esc(e.message) + "</div>"; }
 }
@@ -462,7 +715,8 @@ async function poll() {
   try {
     const [a, h] = await Promise.all([api("/api/alerts?unacked=1"), api("/api/health")]);
     $("#bell").textContent = "🔔 " + a.rows.length; $("#bell").className = "pill" + (a.rows.length ? " hot" : "");
-    const age = h.data_age_sec; $("#live").textContent = age == null ? "waiting for data" : age < 60 ? "LIVE · " + age + "s" : "STALE · " + Math.round(age / 60) + "m old"; $("#live").className = "pill " + (age != null && age < 60 ? "ok" : "bad");
+    const age = h.data_age_sec; { const st = $("#stale"); if (st) { const bad = age == null || age >= 90; st.hidden = !bad; if (bad) st.textContent = age == null ? "⚠ No fresh prices yet. Alerts may be late." : "⚠ Prices are " + Math.round(age / 60) + " min old. Alerts and setups may be wrong until data returns."; } }
+    $("#live").textContent = age == null ? "waiting for data" : age < 60 ? "LIVE · " + age + "s" : "STALE · " + Math.round(age / 60) + "m old"; $("#live").className = "pill " + (age != null && age < 60 ? "ok" : "bad");
     $("#foot").innerHTML = (h.counts.market_latest) + " coins<br>" + h.counts.candles + " candles<br>" + (h.memory_mb || "?") + " MB RAM";
     const fresh = a.rows.slice().reverse().filter(x => !seen.has(x.id)); fresh.forEach(x => seen.add(x.id));
     if (!firstAlerts && fresh.length) {
@@ -473,7 +727,7 @@ async function poll() {
       if (window.Notification && Notification.permission == "granted") new Notification(fresh[fresh.length - 1].title, {body: fresh.length > 1 ? fresh.length + " new alerts" : atext(fresh[0])});
     }
     firstAlerts = false;
-  } catch (e) { $("#live").textContent = "offline"; $("#live").className = "pill bad"; }
+  } catch (e) { $("#live").textContent = "offline"; $("#live").className = "pill bad"; const st = $("#stale"); if (st) { st.hidden = false; st.textContent = "⚠ Cannot reach NAXIS. Is it running? Alerts are paused."; } }
 }
 $("#q").onkeydown = async e => {
   if (e.key != "Enter") return;
@@ -485,6 +739,11 @@ $("#q").onkeydown = async e => {
   } catch (err) { location.hash = "#/coin/" + (/(USDT|INR)$/.test(v) ? v : v + "USDT"); }
 };
 window.addEventListener("hashchange", route); $("#me").onclick = openMe; renderMe();
+$("#eye").onclick = () => setHide(!document.documentElement.classList.contains("hide-money")); setHide(document.documentElement.classList.contains("hide-money"));
+$("#lockbtn").onclick = tryUnlock; $("#lockin").onkeydown = e => { if (e.key == "Enter") tryUnlock(); }; $("#mlock").onclick = () => { $("#more").hidden = true; if (hasPin()) lockNow(); else toast("No PIN yet", "Set one in Settings, Privacy."); };
+if (hasPin()) lockNow();
+loadTape(); setInterval(loadTape, 30000);
+setTimeout(() => { const sp = $("#splash"); if (sp) { sp.classList.add("hide"); setTimeout(() => sp.remove(), 700); } }, 1700);
 $("#refresh").onclick = async () => { const b = $("#refresh"); b.classList.add("spin"); try { await Promise.all([loadRate(), poll(), route()]); } finally { setTimeout(() => b.classList.remove("spin"), 500); } };
 $("#mreload").onclick = () => location.reload();
 $("#zin").onclick = () => setZoom(uiZ + .1); $("#zout").onclick = () => setZoom(uiZ - .1); $("#zreset").onclick = () => setZoom(1);

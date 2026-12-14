@@ -18,7 +18,7 @@ All later commands are run inside `~/NAXIS`. If you open a new terminal, type `c
 ```
 python3 -m unittest discover -s tests
 ```
-Success ends with `OK` (about 155 tests).
+Success ends with `OK` (about 195 tests).
 
 ## 3. Stage 0: can this PC run the Brain?
 ```
@@ -262,3 +262,27 @@ Phone app and PC program: just open them. Everything is set up from screens. For
 - **Alarm history:** the Price alarms page keeps every alarm that was hit or cancelled, with a count and a Clear history button.
 - **Refresh button** (⟳ in the top bar): reloads the data now. More, then **Reload app** loads the newest version of the app itself.
 - **Zoom the whole app:** pinch with two fingers anywhere outside the chart, or use A− / A+ / Reset in the More sheet (75% to 135%). Your size is remembered. On the chart, two fingers still zoom the candles.
+
+## 29. Final version: order flow, setups, lab, safety and polish
+- **Setup tab (coin page):** a Go / Caution / Avoid light, a 0-100 setup score and an 11-point checklist (trend, 1-hour trend, momentum, order book, real buying vs selling, volume, liquidity zones, spread, market mood, RSI, plan after fees), plus a plan with entry, stop and two targets with fees counted. It is a checklist, not a prediction. Home, Setups ranks the biggest coins.
+- **Order flow tab:** real trades split into buyer-started and seller-started, volume delta over 5, 15 and 60 minutes, large-trade alerts, order book wall history (a wall that vanishes while price stays away is flagged as likely fake). NAXIS watches your positions, alarm coins, fresh momentum coins, your watchlist, the coin you have open and rotates through the top 30 by volume (a few coins every 10 seconds). Chart: ƒx adds **Liquidity zones + sweeps** (24h high/low, swing highs and lows, equal highs and lows, round numbers, with ▲ ▼ marks on sweeps) and **Volume delta (CVD)**. Sweeps, large trades and pulled walls appear in Home, Activity, and alert you for watched coins.
+- **Market mood** (Home tile and ticker tape): risk-on, risk-off, quiet or mixed, from Bitcoin and market breadth. A falling Bitcoin caps a setup at Caution.
+- **Scanner:** pick conditions (24h change, volume, spread, RSI, volume vs normal, buyers in book, NAXIS score, 5-minute gain, trend), run, save, and get an alert when a new coin starts matching.
+- **Lab:** **Backtest** (momentum rule, sweep reclaim, oversold bounce) replays saved candles with the +4% before -2% test and fees; **Auto paper account** follows your chosen signals with proper risk sizing; **Calibration** checks whether NAXIS's percentages are honest.
+- **Compare:** coins on one chart plus correlation with Bitcoin.
+- **Safe play:** daily loss limit and max open positions (Settings, Safe play) force AVOID and warn. Trade journal (📝 in Portfolio) shows which kind of trade works for you.
+- **Alerts:** quiet hours, muted coins, daily summary, optional Telegram (Settings). Alarms stay loud. Smarter price alarms: stays beyond a price for N minutes, moves X% either way, trailing (falls X% from its high).
+- **Privacy:** hide amounts (👁) and an optional PIN lock. A stale-data banner appears if prices stop updating.
+- **Look:** animated opening screen, new logo and app icon (install the new APK to see the icon), ticker tape, light and dark mode, one-screen layouts.
+- **Removed:** the chat assistant, the Brain button and its settings card.
+Open interest and funding rate need an outside data source and are not included.
+
+## 30. NAXIS Trader: the autonomous paper trader (More, then Trader)
+An AI that practises on paper by itself, all day, and learns from what happened. It is a statistics engine with readable rules, not a mystery box, and it never places an order or touches your money.
+- **Observe:** every 10 minutes it saves what it sees for the top coins (trend, order flow, zones, market mood, time of day...). **Judge:** each observation is followed to see whether it reached +4% before -2% in 1 hour, or +8% before -4% in 4 hours, fees counted.
+- **Learn:** every hour it searches for combinations of up to 3 conditions that won clearly more than chance. A rule is trusted only if it was profitable with high confidence on older data AND still profitable on newer data it never used to find the rule. Most of the time nothing passes. That is an honest answer: fees (about 2.2%) and India's 30% tax on gains make most patterns worthless.
+- **Trade on paper:** its own wallet follows trusted rules with risk-based sizing, stops and targets, and it stays out when Bitcoin is falling or prices are stale.
+- **Exam:** you set the pass marks (trades, days, profit factor, biggest drop, edge over random entries, recent profit, works in more than one market mood). Nothing is sent to you until every mark is met AND you press **Approve**.
+- **After approval:** you get 🤖 BUY and SELL notifications. A BUY says what to buy, how much with YOUR budget and risk (set in Trader, Settings), the stop, the target and why. A SELL says when to close (target, stop or time). While it holds a trade the page shows HOLD / WAIT, and WAIT when nothing matches. Press **I bought this** to record your real trade in Portfolio and compare your results with the paper trader. SELL and status notifications stay loud in quiet hours.
+- **It pauses itself** if its live results fall apart, and tells you. You can turn signals off any time.
+- Expect weeks, not days, before it has enough judged trades for the exam. Learning from the past can still find patterns that do not repeat. Start small if you follow it.

@@ -4,7 +4,8 @@ import os
 import threading
 import time
 
-from . import alarms, backup, config, currency, db, evaluator, flow, learning, market, momentum, news, paper, orderbook, scanner
+from . import (agent, alarms, autopaper, backup, config, context, currency, db, evaluator, events, flow, learning, market, momentum, news, orderbook, paper, risk, scan,
+               scanner, setup, summary, telegram, tradebook, walls, zones)
 
 log = logging.getLogger("naxis")
 
@@ -34,6 +35,9 @@ class Monitor:
         self.status = {}
         self.threads = []
         self.momentum = momentum.Detector()
+        self.tb, self.wt = tradebook.TradeBook(), walls.WallTracker()
+        self.flow_cursor, self.extra_watch, self.flow_fail = 0, {}, {}
+        self.live_book, self.board, self.mood = {}, [], None
 
     # ---- jobs -------------------------------------------------------------------------------
     def ticker_cycle(self, conn):
@@ -56,7 +60,11 @@ class Monitor:
             log.warning("momentum failed: %s", e)
             db.add_issue(conn, "momentum", e)
         try:
-            alarms.check(conn, {r["symbol"]: r["price"] for r in rows if r["price"] > 0}, now)    # your price alarms, rising or falling
+            px = {r["symbol"]: r["price"] for r in rows if r["price"] > 0}
+            alarms.check(conn, px, now)                      # your price alarms, rising or falling
+            autopaper.check(conn, px, now)                   # the virtual account's stops and targets
+            agent.resolve(conn, px, now)                     # NAXIS Trader: judge what it observed
+            agent.check_trades(conn, px, now)                # NAXIS Trader: its paper trades' stops and targets
         except Exception as e:
             log.warning("alarms failed: %s", e)
             db.add_issue(conn, "alarms", e)
@@ -107,6 +115,95 @@ class Monitor:
             if res and model and res["probs"]:
                 self.maybe_predict(conn, res, meta, mid, ob, extra, an)
 
+    # ---- order flow: real trades, order book history, sweeps (every 10 seconds, a few coins at a time) ----------------------
+    def flow_targets(self, conn, now, limit=8):
+        core = [r[0] for r in conn.execute("SELECT DISTINCT symbol FROM paper_positions WHERE status='open'")]
+        core += [r[0] for r in conn.execute("SELECT DISTINCT symbol FROM price_alarms WHERE status='active'")]
+        core += [r[0] for r in conn.execute("SELECT DISTINCT symbol FROM momentum_signals WHERE ts>?", (now - 1800,))]
+        core += [r[0] for r in conn.execute("SELECT symbol FROM watchlist")]
+        self.extra_watch = {k: v for k, v in self.extra_watch.items() if v > now}
+        core += list(self.extra_watch)
+        core = list(dict.fromkeys(core))
+        rest = [s for s in market.liquid_symbols(conn, 30) if s not in core]
+        pick = core[:6]
+        room = limit - len(pick)
+        if rest and room > 0:
+            for i in range(room):
+                pick.append(rest[(self.flow_cursor + i) % len(rest)])
+            self.flow_cursor = (self.flow_cursor + room) % max(1, len(rest))
+        return list(dict.fromkeys(pick)), set(core)
+
+    def flow_one(self, conn, sym, now, core=True):
+        rate = market.inr_rate(conn) if sym.endswith("INR") else 1.0
+        trades = self.client.trades_for(sym)
+        res = self.tb.ingest(conn, sym, trades, 1.0 / rate, now)
+        book = self.client.book_for(sym)
+        an = orderbook.analyze(book, rate)
+        self.momentum.ob_cache[sym] = orderbook.top_ratio(book)
+        self.live_book[sym] = (now, an)
+        for e in self.wt.update(conn, sym, an, now):
+            word = "pulled away (likely fake)" if e["kind"] == "pulled" else "eaten by traders (real)"
+            txt = f"{'Sell' if e['side'] == 'ask' else 'Buy'} wall of {e['value']:,.0f} at {e['price']:.6g} {word}"
+            events.add(conn, sym, "wall", txt, "info", ref=f"wall:{sym}:{now}:{e['side']}")
+            if e["kind"] == "pulled" and core:
+                db.add_alert(conn, "medium", "wall", sym, f"🧱 {sym}: wall pulled", txt + ". Fake walls are used to push traders around: be careful trusting the order book.", ref=f"wallal:{sym}:{now // 60}:{e['side']}")
+        self.wt.snapshot(conn, sym, an, now)
+        for L in res["large"]:
+            txt = f"Large {L['side'].upper()} {L['usd']:,.0f} USD at {L['price']:.6g}"
+            events.add(conn, sym, "largetrade", txt, "info", ref=f"big:{sym}:{int(L['ts'])}:{L['side']}")
+            if core or L["usd"] >= 50000:
+                db.add_alert(conn, "medium", "largetrade", sym, f"🐋 {sym}: large {L['side']}", txt + ". One big trade is not a trend, check the volume delta.", ref=f"bigal:{sym}:{int(L['ts'])}:{L['side']}")
+        rows = [tuple(r) for r in conn.execute("SELECT ts,open,high,low,close,volume FROM candles WHERE symbol=? AND interval='5m' ORDER BY ts DESC LIMIT 320", (sym,)).fetchall()[::-1]]
+        if len(rows) >= 60:
+            for s in zones.analyze(rows, now)["sweeps"]:
+                if now - s["ts"] > 900:
+                    continue
+                txt = (f"Lows at {s['level']:.6g} ({s['label']}) swept and reclaimed: buyers stepped in" if s["side"] == "bull" else f"Highs at {s['level']:.6g} ({s['label']}) swept and rejected: sellers stepped in") + (" on a volume spike" if s["volume_spike"] else "")
+                key = f"sweep:{sym}:{s['ts']}:{s['side']}"
+                if events.add(conn, sym, "sweep", txt, "info", ref=key) and core:
+                    db.add_alert(conn, "medium", "sweep", sym, f"{'🧲' if s['side'] == 'bull' else '🪤'} {sym}: {'bullish' if s['side'] == 'bull' else 'bearish'} sweep", txt + ". A sweep is a clue, not a signal: check the setup score.", ref=key)
+        return an
+
+    def flow_cycle(self, conn):
+        now = int(time.time())
+        try:
+            telegram.pump(conn)
+        except Exception as e:
+            db.add_issue(conn, "telegram", e)
+        pick, core = self.flow_targets(conn, now)
+        for sym in pick:
+            if now - self.flow_fail.get(sym, 0) < 900:
+                continue
+            try:
+                self.flow_one(conn, sym, now, sym in core)
+            except Exception as e:
+                self.flow_fail[sym] = now
+                log.info("order flow skipped %s: %s", sym, e)
+
+    # ---- the slower brain: mood, setup board, scanner, summary, guard (every minute) ----------------------------------------
+    def insight_cycle(self, conn):
+        now = int(time.time())
+        self.mood = context.mood(conn, now)
+        full = setup.board(conn, self.momentum, 25, now, full=True)
+        self.board = sorted(({"symbol": a["symbol"], "price": a["price"], "score": a["score"], "light": a["light"],
+                              "why": next((c["text"] for c in sorted(a["checks"], key=lambda c: -c["points"]) if c["state"] == "ok"), ""),
+                              "risk": next((c["text"] for c in a["checks"] if c["state"] == "bad"), ""), "plan": a["plan"]} for a in full), key=lambda x: -x["score"])
+        try:
+            agent.cycle(conn, full, now)                     # NAXIS Trader observes and paper-trades
+        except Exception as e:
+            db.add_issue(conn, "agent", e)
+        st = autopaper.settings(conn)
+        if st["on"] and st["source"] in ("setups", "both"):
+            for b in self.board:
+                if b["light"] == "go":
+                    autopaper.on_signal(conn, b["symbol"], b["price"], "setups", now)
+        scan.run_alerts(conn, self.momentum, now)
+        summary.maybe_send(conn, now)
+        risk.check_alert(conn, now)
+
+    def agent_learn_cycle(self, conn):
+        agent.learn(conn)
+
     def maybe_predict(self, conn, res, meta, mid, ob, extra, an=None):
         row = conn.execute("SELECT MAX(ts) FROM predictions WHERE symbol=? AND source='model'", (res["symbol"],)).fetchone()
         if time.time() - (row[0] or 0) < config.PRED_EVERY_SEC:
@@ -118,7 +215,9 @@ class Monitor:
         scanner.record_prediction(conn, res, "baseline", mid, predict(meta["baseline"], f), ["baseline: past average rates only"])
         if an and an.get("ok"):
             try:                                   # model + order book + momentum, judged separately so you can see if it adds skill
-                fprobs, fnotes = flow.adjust(res["probs"], an, self.momentum.gains(res["symbol"]))
+                d5 = tradebook.delta(conn, res["symbol"], 5)
+                d5["fake"] = walls.fake_wall_count(conn, res["symbol"], 3)
+                fprobs, fnotes = flow.adjust(res["probs"], an, self.momentum.gains(res["symbol"]), d5)
                 scanner.record_prediction(conn, res, "flow", mid, fprobs, why + ["flow: " + (", ".join(fnotes) or "order book neutral")])
             except Exception as e:
                 db.add_issue(conn, "flow", e)
@@ -146,7 +245,9 @@ class Monitor:
         conn.execute("DELETE FROM candles WHERE ts<?", (now - 90 * 86400,))
         conn.execute("DELETE FROM data_issues WHERE ts<?", (now - 14 * 86400,))
         conn.execute("DELETE FROM momentum_signals WHERE ts<?", (now - 30 * 86400,))
-        conn.execute("DELETE FROM alerts WHERE kind='momentum' AND ts<?", (now - 7 * 86400,))
+        conn.execute("DELETE FROM alerts WHERE kind IN ('momentum','sweep','largetrade','wall','scanner') AND ts<?", (now - 7 * 86400,))
+        tradebook.prune(conn, now); walls.prune(conn, now); events.prune(conn, now)
+        conn.execute("DELETE FROM agent_obs WHERE ts<?", (now - 21 * 86400,))
         conn.commit()
         if now - float(db.get_setting(conn, "last_backup", 0)) > 86400:
             backup.backup(self.db_path or config.DB_PATH)
@@ -195,6 +296,7 @@ class Monitor:
                 ("guard", self.guard_cycle, config.TICKER_SEC_POSITIONS, 3),
                 ("tier2", self.tier2_cycle, config.TIER2_SEC, 20),
                 ("news", self.news_cycle, config.NEWS_SEC, 5), ("resolve", self.resolve_cycle, config.RESOLVE_SEC, 60),
+                ("flow", self.flow_cycle, 10, 25), ("insight", self.insight_cycle, 60, 45), ("agent_learn", self.agent_learn_cycle, 3600, 300),
                 ("maintenance", self.maintenance_cycle, 3600, 120)]
         for name, fn, iv, delay in jobs:
             t = threading.Thread(target=self._run, args=(name, fn, iv, delay), name=name, daemon=True)

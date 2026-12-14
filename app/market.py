@@ -419,6 +419,25 @@ class Client:
             d = self.get_json(config.PUB + "/market_data/orderbook", {"pair": self.pair_of(symbol)})
         return normalize(d["bids"], d["asks"], depth)
 
+    def trades_for(self, symbol, feed=None, limit=100):
+        """Recent trades that really happened: [{id, ts, price, qty, side}], side = who started it ('buy' = a buyer hit the sellers)."""
+        feed = feed or self.symbol_feed.get(symbol) or self.candle_source
+        out = []
+        if feed == "kucoin":
+            for t in self._kucoin_get("/api/v1/market/histories", {"symbol": self._kucoin_symbol(symbol)}) or []:
+                ts = float(t["time"]) / 1e9
+                out.append({"id": str(t.get("sequence", t["time"])), "ts": ts, "price": float(t["price"]), "qty": float(t["size"]), "side": "buy" if t["side"] == "buy" else "sell"})
+        elif feed in ("binance", "mexc"):
+            get = self._binance_get if feed == "binance" else self._mexc_get
+            for t in get("/api/v3/trades", {"symbol": self._binance_symbol(symbol), "limit": limit}) or []:
+                out.append({"id": str(t["id"]), "ts": float(t["time"]) / 1000.0, "price": float(t["price"]), "qty": float(t["qty"]), "side": "sell" if t.get("isBuyerMaker") else "buy"})
+        else:
+            for t in self.get_json(config.PUB + "/market_data/trade_history", {"pair": self.pair_of(symbol), "limit": limit}) or []:
+                ts = float(t["T"]) / 1000.0
+                out.append({"id": f"{t['T']}:{t['p']}:{t['q']}", "ts": ts, "price": float(t["p"]), "qty": float(t["q"]), "side": "sell" if t.get("m") else "buy"})
+        out = [t for t in out if t["price"] > 0 and t["qty"] > 0]
+        return sorted(out, key=lambda t: t["ts"])
+
     def orderbook_ratio(self, symbol, depth=10):
         return self._binance_orderbook(symbol, depth) if self.candle_source == "binance" \
             else self._coindcx_orderbook(symbol, depth)

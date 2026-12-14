@@ -12,13 +12,21 @@ def _logit(p):
     return math.log(p / (1 - p))
 
 
-def adjust(probs, an, mom=None):
+def adjust(probs, an, mom=None, of=None):
     """probs = (p_up, p_down, p_expired). an = orderbook.analyze() result. mom = {"g5":..,"g10":..,"g15":..} in percent, or None.
     Returns (new_probs, notes)."""
     pu, pd, pe = probs
     shift, notes = 0.0, []
     imb = an.get("pressure", 0.0)
-    shift += 0.8 * imb
+    fake = (of or {}).get("fake", 0)
+    shift += 0.8 * imb * (0.5 if fake >= 2 else 1.0)                       # fake-looking walls: trust the book less
+    if fake >= 2:
+        notes.append(f"{fake} pulled walls recently: order book trusted less")
+    if of and of.get("trades", 0) >= 5:
+        r = max(-1.0, min(1.0, of["ratio"] / 0.4))
+        shift += 0.6 * r
+        if abs(r) >= 0.3:
+            notes.append(f"real trades last 5 min lean to {'buyers' if r > 0 else 'sellers'} ({of['ratio'] * 100:+.0f}% net)")
     if abs(imb) >= 0.08:
         notes.append(f"order book leans {'to buyers' if imb > 0 else 'to sellers'} ({an['buy_share']:.0f}% buy pressure)")
     aw, bw = an["walls"].get("ask"), an["walls"].get("bid")
