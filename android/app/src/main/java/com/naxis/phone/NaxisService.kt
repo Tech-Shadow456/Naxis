@@ -42,7 +42,11 @@ class NaxisService : Service() {
 
     private fun createChannels() {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CH_ALERT, "NAXIS alerts", NotificationManager.IMPORTANCE_HIGH))
+        // Three gentle channels. The old loud channel is removed. "Soft" uses YOUR phone's own notification tone (change it in Android Settings, Apps, NAXIS).
+        try { nm.deleteNotificationChannel("naxis_alerts") } catch (e: Exception) { /* not there */ }
+        nm.createNotificationChannel(NotificationChannel(CH_SOFT, "NAXIS alerts (soft sound)", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(CH_VIB, "NAXIS alerts (vibrate only)", NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null); enableVibration(true) })
+        nm.createNotificationChannel(NotificationChannel(CH_QUIET, "NAXIS alerts (silent)", NotificationManager.IMPORTANCE_LOW).apply { setSound(null, null); enableVibration(false) })
         nm.createNotificationChannel(NotificationChannel(CH_SVC, "NAXIS running", NotificationManager.IMPORTANCE_LOW))
     }
 
@@ -77,7 +81,9 @@ class NaxisService : Service() {
             try {
                 val c = URL("http://127.0.0.1:8000/api/alerts?unacked=1").openConnection() as HttpURLConnection
                 c.connectTimeout = 3000; c.readTimeout = 5000
-                val rows = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).getJSONArray("rows")
+                val root = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+                val rows = root.getJSONArray("rows")
+                val sound = root.optString("sound", "soft")
                 val fresh = ArrayList<JSONObject>()
                 for (i in rows.length() - 1 downTo 0) {
                     val a = rows.getJSONObject(i)
@@ -85,9 +91,9 @@ class NaxisService : Service() {
                 }
                 if (fresh.size > 3) {
                     // Many alerts at once (for example a market-wide pump): one summary instead of a wall of notifications.
-                    notifyAlert(998, "${fresh.size} new NAXIS alerts", "Latest: " + fresh[fresh.size - 1].getString("title") + ". Open NAXIS to see them all.")
+                    notifyAlert(998, "${fresh.size} new NAXIS alerts", "Latest: " + fresh[fresh.size - 1].getString("title") + ". Open NAXIS to see them all.", sound)
                 } else {
-                    for (a in fresh) notifyAlert(a.getLong("id").toInt(), a.getString("title"), a.getString("message"))
+                    for (a in fresh) notifyAlert(a.getLong("id").toInt(), a.getString("title"), a.getString("message"), sound)
                 }
                 first = false
             } catch (e: Exception) { /* server not ready yet; try again */ }
@@ -95,12 +101,23 @@ class NaxisService : Service() {
         }
     }
 
-    private fun notifyAlert(id: Int, title: String, text: String) {
-        val n = Notification.Builder(this, CH_ALERT).setSmallIcon(android.R.drawable.ic_dialog_alert)
+    private var lastSoundMs = 0L
+
+    private fun notifyAlert(id: Int, title: String, text: String, mode: String = "soft") {
+        // At most one sound or buzz every 30 seconds, so several alerts in a row can never sound like a beeping countdown.
+        val now = System.currentTimeMillis()
+        val channel = when {
+            mode == "silent" -> CH_QUIET
+            now - lastSoundMs < 30000 -> CH_QUIET
+            mode == "vibrate" -> CH_VIB
+            else -> CH_SOFT
+        }
+        if (channel != CH_QUIET) lastSoundMs = now
+        val n = Notification.Builder(this, channel).setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
             .setAutoCancel(true).setContentIntent(openApp()).build()
         getSystemService(NotificationManager::class.java).notify(id, n)
     }
 
-    companion object { const val CH_ALERT = "naxis_alerts"; const val CH_SVC = "naxis_service" }
+    companion object { const val CH_SOFT = "naxis_soft_v2"; const val CH_VIB = "naxis_vibrate_v2"; const val CH_QUIET = "naxis_quiet_v2"; const val CH_SVC = "naxis_service" }
 }

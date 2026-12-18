@@ -22,6 +22,11 @@ CONFIGS = {"a": {"up": 0.04, "down": 0.02, "horizon": 3600, "label": "+4% / -2% 
            "b": {"up": 0.08, "down": 0.04, "horizon": 14400, "label": "+8% / -4% within 4 hours"}}
 OBS_EVERY = 600
 MIN_LABELED = 300
+MIN_DAYS_DATA = 3          # never mine patterns from less than 3 different days
+MIN_COINS = 6              # a pattern must show up in several different coins ...
+MIN_DAYS_RULE = 3          # ... and on several different days
+FWD_MIN = 20               # a newly found rule must first win on 20 NEW cases (probation) before it may trade
+MAX_PER_RULE = 2           # never more than 2 open paper trades from one rule at once (they are usually the same bet)
 DEFAULTS = {"on": 1, "wallet": 100000.0, "risk_pct": 1.0, "max_open": 5, "user_budget": 0.0, "user_risk": 1.0,
             "min_trades": 100, "min_days": 14, "min_pf": 1.3, "max_dd": 10.0, "min_edge": 0.3, "min_moods": 2}
 LIMITS = {"on": (0, 1), "wallet": (1000, 1e9), "risk_pct": (0.1, 5), "max_open": (1, 12), "user_budget": (0, 1e9), "user_risk": (0.1, 5),
@@ -156,28 +161,50 @@ def rule_text(conds):
     return " AND ".join(parts)
 
 
-def mine(conn, cfg_key, now=None, z=2.5, min_sup=30, min_val=12, max_rules=6):
-    """Finds token combinations that were profitable on older data AND on newer data. Returns [] when nothing is trustworthy."""
+def thin(rows, step):
+    """One observation per coin per time step. Observations of the same coin a few minutes apart follow the SAME price path, so they are not
+    independent evidence: counting them separately makes luck look like a pattern."""
+    seen, out = set(), []
+    for r in rows:
+        k = (r[1], r[0] // step)
+        if k not in seen:
+            seen.add(k)
+            out.append(r)
+    return out
+
+
+def _distinct(mask, groups):
+    return sum(1 for g in groups.values() if mask & g)
+
+
+def mine(conn, cfg_key, now=None, z=3.5, min_sup=30, min_val=10, max_rules=6):
+    """Finds token combinations that were profitable on older data AND on newer data, spread over several coins and days.
+    Returns [] when nothing is trustworthy (the usual, honest answer)."""
     now = int(now or time.time())
-    rows = conn.execute(f"SELECT feats, {cfg_key}_out, {cfg_key}_net FROM agent_obs WHERE {cfg_key}_out IS NOT NULL AND ts>=? ORDER BY ts", (now - 21 * 86400,)).fetchall()
+    raw = conn.execute(f"SELECT ts, symbol, feats, {cfg_key}_out, {cfg_key}_net FROM agent_obs WHERE {cfg_key}_out IS NOT NULL AND ts>=? ORDER BY ts", (now - 21 * 86400,)).fetchall()
+    rows = thin(raw, CONFIGS[cfg_key]["horizon"])
     n = len(rows)
-    if n < MIN_LABELED:
+    if n < MIN_LABELED or len({r[0] // 86400 for r in rows}) < MIN_DAYS_DATA:
         return []
     split = int(n * 0.7)
     parts = {"t": rows[:split], "v": rows[split:]}
     W, L = cfg_net(cfg_key, "up"), cfg_net(cfg_key, "down")
-    exp = [r[2] for r in parts["t"] if r[1] == "EXPIRED"]
+    exp = [r[4] for r in parts["t"] if r[3] == "EXPIRED"]
     X = sum(exp) / len(exp) if exp else 0.0
-    idx, UP, DN, N = {}, {}, {}, {}
+    idx, UP, DN, N, COINS, DAYS = {}, {}, {}, {}, {}, {}
     for side, rs in parts.items():
         N[side] = len(rs)
-        UP[side] = _bits([i for i, r in enumerate(rs) if r[1] == "UP"], len(rs))
-        DN[side] = _bits([i for i, r in enumerate(rs) if r[1] == "DOWN"], len(rs))
-        tk = {}
+        UP[side] = _bits([i for i, r in enumerate(rs) if r[3] == "UP"], len(rs))
+        DN[side] = _bits([i for i, r in enumerate(rs) if r[3] == "DOWN"], len(rs))
+        tk, cg, dg = {}, {}, {}
         for i, r in enumerate(rs):
-            for t in json.loads(r[0]):
+            for t in json.loads(r[2]):
                 tk.setdefault(t, []).append(i)
+            cg.setdefault(r[1], []).append(i)
+            dg.setdefault(r[0] // 86400, []).append(i)
         idx[side] = {t: _bits(v, len(rs)) for t, v in tk.items()}
+        COINS[side] = {c: _bits(v, len(rs)) for c, v in cg.items()}
+        DAYS[side] = {d: _bits(v, len(rs)) for d, v in dg.items()}
     freq = sorted(((idx["t"][t].bit_count(), t) for t in idx["t"]), reverse=True)
     toks = [t for c, t in freq if c >= min_sup][:40]
 
@@ -211,14 +238,13 @@ def mine(conn, cfg_key, now=None, z=2.5, min_sup=30, min_val=12, max_rules=6):
             for t in c:
                 vmask &= idx["v"].get(t, 0)
             mv, meanv, winv, _ = stat(vmask, "v", 0)
-            if mv >= min_val and meanv > 0:
+            if mv >= min_val and meanv > 0 and _distinct(mask, COINS["t"]) >= MIN_COINS and _distinct(mask, DAYS["t"]) >= MIN_DAYS_RULE and _distinct(vmask, COINS["v"]) >= 3:
                 cands.append({"conds": list(c), "n": m, "win": win, "avg": mean, "lb": lb, "val_n": mv, "val_avg": meanv, "val_win": winv, "mask": mask})
     cands = [r for r in cands if not any(set(q["conds"]) < set(r["conds"]) and r["lb"] <= q["lb"] + 0.003 for q in cands)]      # drop needless refinements
     cands.sort(key=lambda r: -r["lb"])
     chosen = []
     for r in cands:
-        simpler = any(set(k["conds"]) < set(r["conds"]) and r["lb"] <= k["lb"] + 0.003 for k in chosen)      # an extra condition must really help
-        if not simpler and all((r["mask"] & k["mask"]).bit_count() / max(1, (r["mask"] | k["mask"]).bit_count()) < 0.8 for k in chosen):
+        if all((r["mask"] & k["mask"]).bit_count() / max(1, (r["mask"] | k["mask"]).bit_count()) < 0.8 for k in chosen):
             chosen.append(r)
         if len(chosen) >= max_rules:
             break
@@ -228,13 +254,31 @@ def mine(conn, cfg_key, now=None, z=2.5, min_sup=30, min_val=12, max_rules=6):
     return chosen
 
 
+def promote(conn, now=None):
+    """Probation: a rule found in the past must win on NEW cases (seen after it was found) before it may trade. This is the real test against luck."""
+    now = int(now or time.time())
+    for r in conn.execute("SELECT * FROM agent_rules WHERE status='probation'").fetchall():
+        k, conds = r["cfg"], set(json.loads(r["conds"]))
+        rows = conn.execute(f"SELECT ts, symbol, feats, {k}_out, {k}_net FROM agent_obs WHERE {k}_out IS NOT NULL AND ts>? ORDER BY ts", (r["created_ts"],)).fetchall()
+        rows = [x for x in thin(rows, CONFIGS[k]["horizon"]) if conds <= set(json.loads(x[2]))]
+        nf = len(rows)
+        avg = sum(x[4] for x in rows) / nf if nf else None
+        status = "probation"
+        if nf >= FWD_MIN:
+            status = "active" if avg > 0 else "dropped"
+        elif now - r["created_ts"] > 14 * 86400:
+            status = "dropped"
+        conn.execute("UPDATE agent_rules SET fwd_n=?, fwd_avg=?, status=?, promoted_ts=?, updated_ts=? WHERE id=?", (nf, avg, status, now if status == "active" else r["promoted_ts"], now, r["id"]))
+    conn.commit()
+
+
 def learn(conn, now=None):
-    """Hourly: re-learn the rules, drop the ones that stopped working, then check the exam."""
+    """Hourly: re-learn the rules, drop the ones that stopped working, promote probation rules that proved themselves on new cases, then check the exam."""
     now = int(now or time.time())
     out = {}
     for k in CONFIGS:
         found = mine(conn, k, now)
-        old = {json.dumps(r["conds"]): r for r in conn.execute("SELECT * FROM agent_rules WHERE status='active' AND cfg=?", (k,)).fetchall()}
+        old = {r["conds"]: r for r in conn.execute("SELECT * FROM agent_rules WHERE status IN ('active','probation') AND cfg=?", (k,)).fetchall()}
         keep = set()
         for r in found:
             key = json.dumps(r["conds"])
@@ -242,13 +286,14 @@ def learn(conn, now=None):
             if key in old:
                 conn.execute("UPDATE agent_rules SET n=?,win_rate=?,avg_net=?,val_n=?,val_avg=?,val_win=?,updated_ts=? WHERE id=?", (r["n"], r["win"], r["avg"], r["val_n"], r["val_avg"], r["val_win"], now, old[key]["id"]))
             else:
-                conn.execute("INSERT INTO agent_rules(created_ts,cfg,conds,n,win_rate,avg_net,val_n,val_avg,val_win,status,text,updated_ts) VALUES(?,?,?,?,?,?,?,?,?,'active',?,?)",
+                conn.execute("INSERT INTO agent_rules(created_ts,cfg,conds,n,win_rate,avg_net,val_n,val_avg,val_win,status,text,updated_ts) VALUES(?,?,?,?,?,?,?,?,?,'probation',?,?)",
                              (now, k, key, r["n"], r["win"], r["avg"], r["val_n"], r["val_avg"], r["val_win"], r["text"], now))
         for key, r in old.items():
             if key not in keep:
                 conn.execute("UPDATE agent_rules SET status='dropped', updated_ts=? WHERE id=?", (now, r["id"]))
         out[k] = len(found)
     conn.commit()
+    promote(conn, now)
     review(conn, now)
     return out
 
@@ -366,6 +411,8 @@ def cycle(conn, assessments, now=None):
         toks = set(tokens(a, now))
         for r in rules:
             if set(r["conds"]) <= toks:
+                if conn.execute("SELECT COUNT(*) FROM agent_trades WHERE rule_id=? AND status='open'", (r["id"],)).fetchone()[0] >= MAX_PER_RULE:
+                    continue
                 tid = open_trade(conn, a["symbol"], a, r, now)
                 if tid:
                     opened.append(tid)
@@ -485,7 +532,7 @@ def summary(conn, now=None):
         c += r["pnl"]
         curve.append([r["exit_ts"], c])
     obs = conn.execute("SELECT COUNT(*), SUM(a_out IS NOT NULL), SUM(a_out='UP') FROM agent_obs").fetchone()
-    return {"settings": st, "exam": ex, "rules": active_rules(conn), "dropped": conn.execute("SELECT COUNT(*) FROM agent_rules WHERE status='dropped'").fetchone()[0],
+    return {"settings": st, "exam": ex, "rules": active_rules(conn), "probation": [dict(r, conds=json.loads(r["conds"])) for r in conn.execute("SELECT * FROM agent_rules WHERE status='probation' ORDER BY id DESC")], "fwd_min": FWD_MIN, "dropped": conn.execute("SELECT COUNT(*) FROM agent_rules WHERE status='dropped'").fetchone()[0],
             "open": [t for t in trades if t["status"] == "open"], "recent": [t for t in trades if t["status"] == "closed"][:30], "curve": curve[-300:],
             "signals": [dict(r) for r in conn.execute("SELECT * FROM agent_signals ORDER BY id DESC LIMIT 40")],
             "obs": {"total": obs[0] or 0, "judged": obs[1] or 0, "up_a": obs[2] or 0},

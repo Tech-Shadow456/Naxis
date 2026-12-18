@@ -85,3 +85,25 @@ function orderBookPanel(host, sym) {
   draw(); window.__obTimer = setInterval(() => { if (host.isConnected) draw(); else clearInterval(window.__obTimer); }, 4000);
   window.addEventListener("resize", () => { if (last && host.isConnected) drawDepth(scaled(last)); });
 }
+
+// DeepDOM: order book depth over time (heatmap) + real trades + volume by price + suspected icebergs.
+function drawDeepDom(cv, d, k = 1) {
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), z = cv.getBoundingClientRect().width / (cv.clientWidth || 1) || 1, dpr = (window.devicePixelRatio || 1) * z, W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr; const c = cv.getContext("2d"); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H); c.font = "10px system-ui,sans-serif";
+  const S = d.snaps || [];
+  if (S.length < 2) { c.fillStyle = css("--chart-txt"); c.fillText(d.note || "Collecting order book depth... keep this coin open for a minute.", 10, 22); return; }
+  const mid = S[S.length - 1].mid; let lo = mid * 0.992, hi = mid * 1.008;
+  (d.icebergs || []).forEach(i => { lo = Math.min(lo, i.price * 0.9993); hi = Math.max(hi, i.price * 1.0007); });
+  const PR = 56, x1 = W - PR - 6, t0 = S[0].ts, t1 = S[S.length - 1].ts, X = t => (t - t0) / ((t1 - t0) || 1) * x1, Y = p => H - 16 - (p - lo) / (hi - lo) * (H - 26), cw = Math.max(2, x1 / (S.length - 1) * 1.08), ch = Math.max(2, (d.tick || mid * 1e-4) / (hi - lo) * (H - 26) * 1.05);
+  let vmax = 1e-9; S.forEach(s => [...s.b, ...s.a].forEach(l => { if (l[0] >= lo && l[0] <= hi) vmax = Math.max(vmax, l[0] * l[1]); }));
+  S.forEach((s, i) => { const x = X(s.ts) - cw / 2;
+    s.b.forEach(l => { if (l[0] < lo || l[0] > hi) return; c.fillStyle = `rgba(46,229,157,${Math.min(.95, Math.sqrt(l[0] * l[1] / vmax)) * .85})`; c.fillRect(x, Y(l[0]) - ch / 2, cw, ch); });
+    s.a.forEach(l => { if (l[0] < lo || l[0] > hi) return; c.fillStyle = `rgba(255,97,120,${Math.min(.95, Math.sqrt(l[0] * l[1] / vmax)) * .85})`; c.fillRect(x, Y(l[0]) - ch / 2, cw, ch); }); });
+  c.beginPath(); S.forEach((s, i) => i ? c.lineTo(X(s.ts), Y(s.mid)) : c.moveTo(X(s.ts), Y(s.mid))); c.strokeStyle = css("--text") || "#fff"; c.globalAlpha = .75; c.lineWidth = 1.2; c.stroke(); c.globalAlpha = 1;
+  (d.trades || []).forEach(t => { if (t[0] < t0 || t[1] < lo || t[1] > hi) return; const r = Math.max(1.5, Math.min(6, Math.sqrt(t[1] * t[2]) / 12)); c.beginPath(); c.arc(X(t[0]), Y(t[1]), r, 0, 6.3); c.fillStyle = t[3] == "buy" ? "rgba(120,255,200,.9)" : "rgba(255,150,165,.9)"; c.fill(); });
+  const pm = Math.max(1e-9, ...(d.profile || []).map(p => p[1] + p[2]));
+  (d.profile || []).forEach(p => { if (p[0] < lo || p[0] > hi) return; const y = Y(p[0]), bw = (p[1] + p[2]) / pm * PR; c.fillStyle = "rgba(46,229,157,.75)"; c.fillRect(x1 + 8, y - ch / 2, bw * p[1] / ((p[1] + p[2]) || 1), ch); c.fillStyle = "rgba(255,97,120,.75)"; c.fillRect(x1 + 8 + bw * p[1] / ((p[1] + p[2]) || 1), y - ch / 2, bw * p[2] / ((p[1] + p[2]) || 1), ch); });
+  (d.icebergs || []).forEach(i => { const y = Y(i.price); c.strokeStyle = "#3aa6ff"; c.lineWidth = 2; c.setLineDash([6, 4]); c.beginPath(); c.moveTo(0, y); c.lineTo(x1, y); c.stroke(); c.setLineDash([]); c.lineWidth = 1; c.fillStyle = "#3aa6ff"; c.fillText("🧊 hidden " + (i.side == "bid" ? "buyer" : "seller"), 6, y - 4); });
+  c.fillStyle = css("--chart-txt"); const f = v => { v *= k; return v >= 100 ? v.toFixed(2) : v >= 1 ? v.toFixed(3) : v.toPrecision(4); }; c.fillText(f(hi), 4, 11); c.fillText(f(lo), 4, H - 4); c.fillText(f(mid), x1 - 36, Y(mid) - 3);
+  c.fillText(Math.round((t1 - t0) / 60) + " min", x1 - 36, H - 4);
+}

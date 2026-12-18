@@ -220,7 +220,7 @@ class Detector:
                f"NAXIS will check later whether it reached +4% before -2%. Not advice.")
         level = "high" if risks or m["ratio"] >= 2 or m["rule"] in ("m10", "m15") else "medium"
         muted = not settings(conn)["notify"]     # muted: saved and judged, but already marked read (no pop-up, no phone notification)
-        aid = db.add_alert(conn, level, "momentum", sym, title, msg, ref=f"mom:{m['rule']}:{sym}:{now}", acked=1 if muted else 0)
+        aid = db.add_alert(conn, level, "momentum", sym, title, msg, ref=f"mom:{m['rule']}:{sym}:{now}", acked=1 if muted else 0, keep_if_off=True)
         if aid is None:
             return None
         self.sent[(sym, m["rule"])] = now

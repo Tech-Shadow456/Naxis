@@ -20,18 +20,20 @@ def fake_assessment(sym="AAAUSDT", price=100.0, mood="risk-on", flow="ok", trend
             "plan": {"entry": price, "stop": price * 0.98, "t1": price * 1.04, "t2": price * 1.08}}
 
 
-def seed_obs(conn, n=800, seed=1):
-    """Observations where flow=ok AND trend=ok really wins (80%), everything else wins 15%. Older and newer data both show it."""
+def seed_obs(conn, days=6, coins=12, seed=1, good_win=0.85, bad_win=0.15, extra=None):
+    """One observation per coin per hour over several days. Where flow=ok AND trend=ok the trade really wins; elsewhere it rarely does."""
     rnd = random.Random(seed)
     now = int(time.time())
-    for i in range(n):
-        good = rnd.random() < 0.3
-        toks = [f"trend={'ok' if good else rnd.choice(['ok', 'bad', 'warn'])}", f"flow={'ok' if good else rnd.choice(['bad', 'warn'])}", f"mood={rnd.choice(['risk-on', 'quiet'])}", f"hour={rnd.choice(['night', 'morning'])}",
-                f"noise={rnd.choice(['x', 'y'])}"]
-        win = rnd.random() < (0.85 if good else 0.15)
-        out = "UP" if win else rnd.choice(["DOWN", "DOWN", "EXPIRED"])
-        net = agent.cfg_net("a", "up") if out == "UP" else agent.cfg_net("a", "down") if out == "DOWN" else -0.005
-        conn.execute("INSERT INTO agent_obs(ts,symbol,price,feats,a_out,a_net,b_out,b_net) VALUES(?,?,?,?,?,?,?,?)", (now - (n - i) * 600, "AAAUSDT", 100, json.dumps(toks), out, net, None, None))
+    n = days * 24
+    for h in range(n):
+        for c in range(coins):
+            good = rnd.random() < 0.3
+            toks = [f"trend={'ok' if good else rnd.choice(['ok', 'bad', 'warn'])}", f"flow={'ok' if good else rnd.choice(['bad', 'warn'])}", f"mood={rnd.choice(['risk-on', 'quiet'])}",
+                    f"hour={rnd.choice(['night', 'morning'])}", f"noise={rnd.choice(['x', 'y'])}"]
+            win = rnd.random() < (good_win if good else bad_win)
+            out = "UP" if win else rnd.choice(["DOWN", "DOWN", "EXPIRED"])
+            net = agent.cfg_net("a", "up") if out == "UP" else agent.cfg_net("a", "down") if out == "DOWN" else -0.005
+            conn.execute("INSERT INTO agent_obs(ts,symbol,price,feats,a_out,a_net) VALUES(?,?,?,?,?,?)", (now - (n - h) * 3600 + c * 7, f"C{c}USDT", 100, json.dumps(toks), out, net))
     conn.commit()
 
 
@@ -57,39 +59,84 @@ class LearningTests(Base):
         self.assertTrue(rules)
         self.assertTrue(any("flow=ok" in r["conds"] for r in rules))                                # the real pattern
         self.assertFalse(any("noise=" in c for r in rules for c in r["conds"]))                    # random tokens are not rules
-        self.assertTrue(all(r["val_avg"] > 0 and r["avg"] > 0 and r["val_n"] >= 12 for r in rules))
+        self.assertTrue(all(r["val_avg"] > 0 and r["avg"] > 0 and r["val_n"] >= 10 for r in rules))
         self.assertIn("supports", rules[0]["text"])
 
     def test_pure_noise_gives_no_rules(self):
-        rnd = random.Random(7)
-        for i in range(800):
-            toks = [f"a={rnd.choice('xyz')}", f"b={rnd.choice('pq')}", f"c={rnd.choice('uvw')}"]
-            out = "UP" if rnd.random() < 0.2 else "DOWN"
-            self.conn.execute("INSERT INTO agent_obs(ts,symbol,price,feats,a_out,a_net) VALUES(?,?,?,?,?,?)", (int(time.time()) - (800 - i) * 600, "A", 100, json.dumps(toks), out, agent.cfg_net("a", "up" if out == "UP" else "down")))
-        self.conn.commit()
+        seed_obs(self.conn, good_win=0.15, bad_win=0.15)                                           # nothing really works
         self.assertEqual(agent.mine(self.conn, "a"), [])                                            # honest answer: no edge
+
+    def test_too_little_time_or_data_gives_no_rules(self):
+        seed_obs(self.conn, days=2, coins=12)                                                       # 2 days is not enough variety
+        self.assertEqual(agent.mine(self.conn, "a"), [])
 
     def test_a_rule_that_fails_on_newer_data_is_rejected(self):
         rnd = random.Random(3)
-        n = 800
-        for i in range(n):
-            older = i < 560
-            good = rnd.random() < 0.3
-            win = rnd.random() < ((0.9 if good else 0.15) if older else 0.1)                         # the pattern STOPS working in the newest 30%
-            toks = [f"x={'ok' if good else 'no'}", f"y={rnd.choice('ab')}"]
-            out = "UP" if win else "DOWN"
-            self.conn.execute("INSERT INTO agent_obs(ts,symbol,price,feats,a_out,a_net) VALUES(?,?,?,?,?,?)", (int(time.time()) - (n - i) * 600, "A", 100, json.dumps(toks), out, agent.cfg_net("a", "up" if win else "down")))
+        n, now = 6 * 24, int(time.time())
+        for h in range(n):
+            for c in range(12):
+                good = rnd.random() < 0.3
+                older = h < int(n * 0.65)
+                win = rnd.random() < ((0.9 if good else 0.15) if older else 0.05)                   # the pattern STOPS working in the newest part
+                self.conn.execute("INSERT INTO agent_obs(ts,symbol,price,feats,a_out,a_net) VALUES(?,?,?,?,?,?)",
+                                  (now - (n - h) * 3600 + c * 7, f"C{c}USDT", 100, json.dumps([f"x={'ok' if good else 'no'}", f"y={rnd.choice('ab')}"]), "UP" if win else "DOWN",
+                                   agent.cfg_net("a", "up" if win else "down")))
         self.conn.commit()
         self.assertEqual(agent.mine(self.conn, "a"), [])
 
-    def test_learn_stores_and_drops_rules(self):
+    def test_overlapping_observations_of_one_pump_do_not_make_a_rule(self):
+        seed_obs(self.conn, good_win=0.15, bad_win=0.15)
+        now = int(time.time())
+        for i in range(60):                                                                         # one coin pumping: 60 observations 10 minutes apart, all winners
+            self.conn.execute("INSERT INTO agent_obs(ts,symbol,price,feats,a_out,a_net) VALUES(?,?,?,?,?,?)", (now - 40000 + i * 600, "PUMPUSDT", 1, json.dumps(["x=ok", "y=ok"]), "UP", agent.cfg_net("a", "up")))
+        self.conn.commit()
+        self.assertFalse(any("x=ok" in r["conds"] for r in agent.mine(self.conn, "a")))             # it is one event, from one coin
+
+    def test_pattern_from_only_a_few_coins_is_rejected(self):
+        rnd = random.Random(5)
+        n, now = 6 * 24, int(time.time())
+        for h in range(n):
+            for c in range(12):
+                special = c < 3 and rnd.random() < 0.6                                              # only 3 coins ever show the pattern
+                win = rnd.random() < (0.95 if special else 0.15)
+                self.conn.execute("INSERT INTO agent_obs(ts,symbol,price,feats,a_out,a_net) VALUES(?,?,?,?,?,?)",
+                                  (now - (n - h) * 3600 + c * 7, f"C{c}USDT", 100, json.dumps([f"z={'ok' if special else 'no'}", f"y={rnd.choice('ab')}"]), "UP" if win else "DOWN", agent.cfg_net("a", "up" if win else "down")))
+        self.conn.commit()
+        self.assertEqual(agent.mine(self.conn, "a"), [])
+
+    def test_new_rules_start_on_probation_and_must_win_on_new_cases(self):
         seed_obs(self.conn)
-        r = agent.learn(self.conn)
-        self.assertGreater(r["a"], 0); self.assertTrue(agent.active_rules(self.conn))
-        self.conn.execute("DELETE FROM agent_obs"); self.conn.commit(); seed_obs(self.conn, seed=9, n=800)
-        self.conn.execute("UPDATE agent_obs SET feats='[\"a=1\"]'"); self.conn.commit()           # the old pattern is gone
         agent.learn(self.conn)
-        self.assertEqual(agent.active_rules(self.conn), [])
+        self.assertEqual(agent.active_rules(self.conn), [])                                         # found, but not trusted yet
+        prob = self.conn.execute("SELECT * FROM agent_rules WHERE status='probation'").fetchall()
+        self.assertTrue(prob)
+        r = prob[0]
+        created = r["created_ts"]
+        toks = json.dumps(json.loads(r["conds"]))
+        for i in range(25):                                                                         # 25 NEW winning cases after it was found
+            self.conn.execute("INSERT INTO agent_obs(ts,symbol,price,feats,a_out,a_net) VALUES(?,?,?,?,?,?)", (created + 100 + i * 3700, f"N{i}USDT", 100, toks, "UP", agent.cfg_net("a", "up")))
+        self.conn.commit()
+        agent.promote(self.conn, created + 100000)
+        self.assertEqual(self.conn.execute("SELECT status FROM agent_rules WHERE id=?", (r["id"],)).fetchone()[0], "active")
+
+    def test_a_probation_rule_that_loses_on_new_cases_is_dropped(self):
+        seed_obs(self.conn)
+        agent.learn(self.conn)
+        r = self.conn.execute("SELECT * FROM agent_rules WHERE status='probation'").fetchone()
+        for i in range(25):
+            self.conn.execute("INSERT INTO agent_obs(ts,symbol,price,feats,a_out,a_net) VALUES(?,?,?,?,?,?)", (r["created_ts"] + 100 + i * 3700, f"N{i}USDT", 100, r["conds"], "DOWN", agent.cfg_net("a", "down")))
+        self.conn.commit()
+        agent.promote(self.conn, r["created_ts"] + 100000)
+        self.assertEqual(self.conn.execute("SELECT status FROM agent_rules WHERE id=?", (r["id"],)).fetchone()[0], "dropped")
+
+    def test_rules_that_stop_being_found_are_dropped(self):
+        seed_obs(self.conn)
+        agent.learn(self.conn)
+        self.assertTrue(self.conn.execute("SELECT COUNT(*) FROM agent_rules WHERE status='probation'").fetchone()[0])
+        self.conn.execute("DELETE FROM agent_obs"); self.conn.commit()
+        seed_obs(self.conn, seed=9, good_win=0.15)                                                 # the pattern is gone
+        agent.learn(self.conn)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM agent_rules WHERE status IN ('active','probation')").fetchone()[0], 0)
         self.assertGreater(self.conn.execute("SELECT COUNT(*) FROM agent_rules WHERE status='dropped'").fetchone()[0], 0)
 
 
@@ -120,6 +167,13 @@ class TraderTests(Base):
         self.assertAlmostEqual(loss, 1000, delta=20)                                                # 1% of the 100,000 wallet
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM alerts WHERE kind LIKE 'trader%'").fetchone()[0], 0)    # paper only: no notification yet
         self.assertEqual(agent.cycle(self.conn, [fake_assessment()], now=int(time.time()) + 5), [])  # never two trades in one coin
+
+    def test_one_rule_cannot_open_more_than_two_trades_at_once(self):
+        put_price(self.conn, "USDTINR", 90.0); add_rule(self.conn)
+        for s_ in ("AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT"):
+            put_price(self.conn, s_, 100.0)
+        opened = agent.cycle(self.conn, [fake_assessment(s_) for s_ in ("AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT")], now=int(time.time()))
+        self.assertEqual(len(opened), 2)
 
     def test_risk_off_stale_and_no_rule_means_no_trade(self):
         put_price(self.conn, "AAAUSDT", 100.0); put_price(self.conn, "USDTINR", 90.0)

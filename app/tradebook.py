@@ -29,11 +29,12 @@ class TradeBook:
     def ingest(self, conn, sym, trades, usd_per_quote=1.0, now=None):
         """trades: [{id, ts, price, qty, side}] side = 'buy' or 'sell' (the aggressor). Returns {'new': n, 'large': [...]}"""
         now = int(now or time.time())
-        buckets, large, n = {}, [], 0
+        buckets, large, n, fresh = {}, [], 0, []
         for t in sorted(trades, key=lambda t: t["ts"]):
             if not self._new(sym, t):
                 continue
             n += 1
+            fresh.append(t)
             val = t["price"] * t["qty"]
             usd = val * usd_per_quote
             med = sorted(self.sizes[sym])[len(self.sizes[sym]) // 2] if len(self.sizes[sym]) >= 20 else None
@@ -55,7 +56,7 @@ class TradeBook:
                          "big_buy=big_buy+excluded.big_buy, big_sell=big_sell+excluded.big_sell", (sym, m, *b))
         if buckets:
             conn.commit()
-        return {"new": n, "large": large}
+        return {"new": n, "large": large, "trades": fresh}
 
 
 def delta(conn, sym, minutes=5, now=None):

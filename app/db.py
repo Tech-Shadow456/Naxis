@@ -97,6 +97,7 @@ def init_db(path=None):
     conn.executescript(SCHEMA)
     for table, adds in (("momentum_signals", (("risky", "INTEGER DEFAULT 0"), ("risk_note", "TEXT"))),
                         ("paper_positions", (("rate_open", "REAL"), ("rate_close", "REAL"))),
+                        ("agent_rules", (("fwd_n", "INTEGER"), ("fwd_avg", "REAL"), ("promoted_ts", "INTEGER"))),
                         ("price_alarms", (("kind", "TEXT DEFAULT 'level'"), ("param", "REAL"), ("since_ts", "INTEGER"), ("peak", "REAL")))):       # upgrade older tables in place
         cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
         for name, ddl in adds:
@@ -147,9 +148,19 @@ def is_muted(conn, kind, symbol):
     return in_quiet_hours(conn)
 
 
-def add_alert(conn, level, kind, symbol, title, message, ref=None, acked=0):
+def add_alert(conn, level, kind, symbol, title, message, ref=None, acked=0, keep_if_off=False):
     """Adds an alert. Returns its id, or None if an alert with the same `ref` already exists.
     acked=1 saves it as already read: it stays in the Alerts list but makes no pop-up and no phone notification."""
+    from . import notif                                           # your choices in the Notifications page
+    nm = notif.mode(conn, kind)
+    if nm == "off":
+        if not keep_if_off:
+            return None
+        acked = 1
+    elif nm == "silent":
+        acked = 1
+    elif not acked and symbol and kind not in notif.FOCUS_EXEMPT and notif.focus_on(conn) and symbol not in notif.focus_symbols(conn):
+        acked = 1                                                  # focus mode: only coins you hold, watch or set alarms on make noise
     if not acked and is_muted(conn, kind, symbol):
         acked = 1                                                  # saved, but no pop-up and no phone notification
     try:

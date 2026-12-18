@@ -5,7 +5,7 @@ import threading
 import time
 
 from . import (agent, alarms, autopaper, backup, config, context, currency, db, evaluator, events, flow, learning, market, momentum, news, orderbook, paper, risk, scan,
-               scanner, setup, summary, telegram, tradebook, walls, zones)
+               scanner, setup, summary, telegram, tradebook, walls, zones, iceberg)
 
 log = logging.getLogger("naxis")
 
@@ -38,6 +38,7 @@ class Monitor:
         self.tb, self.wt = tradebook.TradeBook(), walls.WallTracker()
         self.flow_cursor, self.extra_watch, self.flow_fail = 0, {}, {}
         self.live_book, self.board, self.mood = {}, [], None
+        self.ice, self.dom, self.dom_trades = iceberg.IcebergWatcher(), {}, {}
 
     # ---- jobs -------------------------------------------------------------------------------
     def ticker_cycle(self, conn):
@@ -148,6 +149,19 @@ class Monitor:
             if e["kind"] == "pulled" and core:
                 db.add_alert(conn, "medium", "wall", sym, f"🧱 {sym}: wall pulled", txt + ". Fake walls are used to push traders around: be careful trusting the order book.", ref=f"wallal:{sym}:{now // 60}:{e['side']}")
         self.wt.snapshot(conn, sym, an, now)
+        if an.get("ok"):
+            from collections import deque
+            snap = {"ts": now, "mid": an["mid"], "b": [[l["price"], l["qty"]] for l in an["bids"][:20]], "a": [[l["price"], l["qty"]] for l in an["asks"][:20]]}
+            self.dom.setdefault(sym, deque(maxlen=120)).append(snap)
+            dt = self.dom_trades.setdefault(sym, deque(maxlen=600))
+            for t in res["trades"]:
+                dt.append([t["ts"], t["price"], t["qty"], t["side"]])
+            for ic in self.ice.update(sym, snap, res["trades"], now, 1.0 / rate):
+                who = "buyer" if ic["side"] == "bid" else "seller"
+                txt = (f"Hidden {who} at {ic['price']:.6g}: {ic['usd']:,.0f} USD traded into a level that never showed more than {ic['visible_max'] * (1.0 / rate):,.0f} USD, "
+                       f"{ic['hits']} hits, and it still holds")
+                events.add(conn, sym, "iceberg", txt, "info", ref=f"ice:{sym}:{ic['side']}:{int(ic['price'] * 1e6)}:{now // 600}")
+                db.add_alert(conn, "medium", "iceberg", sym, f"🧊 {sym}: hidden {who} (iceberg)", txt + ". A clue about big players, not a signal on its own.", ref=f"iceal:{sym}:{ic['side']}:{int(ic['price'] * 1e6)}:{now // 600}")
         for L in res["large"]:
             txt = f"Large {L['side'].upper()} {L['usd']:,.0f} USD at {L['price']:.6g}"
             events.add(conn, sym, "largetrade", txt, "info", ref=f"big:{sym}:{int(L['ts'])}:{L['side']}")

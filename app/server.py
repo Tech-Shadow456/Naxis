@@ -7,7 +7,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent, alarms, autopaper, backtest, calib, context, events, journal, risk, scan, setup, summary as summary_mod, telegram, tradebook, walls, zones, tax, assistant, backup, brain, config, currency, db, evaluator, learning, market, momentum, news, orderbook, paper, scanner
+from . import agent, alarms, notif, autopaper, backtest, calib, context, events, journal, risk, scan, setup, summary as summary_mod, telegram, tradebook, walls, zones, tax, assistant, backup, brain, config, currency, db, evaluator, learning, market, momentum, news, orderbook, paper, scanner
 from .indicators import rsi as rsi_fn, sma, ema_series, vwap_series, atr_series, macd_series, boll_series
 
 
@@ -353,6 +353,48 @@ def post_agent_followed(conn, body, app):
     return {"id": agent.followed(conn, body["id"])}
 
 
+def api_notif(conn, qs, app):
+    return notif.view(conn)
+
+
+def post_notif(conn, body, app):
+    return notif.save(conn, body)
+
+
+def post_notif_test(conn, body, app):
+    db.add_alert(conn, "medium", "test", None, "🔔 NAXIS test notification", "If you see this and heard what you chose, notifications work.", ref=f"test:{int(time.time())}")
+    return {"ok": True}
+
+
+def api_dom(conn, qs, app):
+    sym = (qs.get("symbol", [""])[0]).upper()
+    mon, now, note = getattr(app, "monitor", None), int(time.time()), None
+    if mon and getattr(mon, "client", None):
+        mon.extra_watch[sym] = now + 900
+        snaps = getattr(mon, "dom", {}).get(sym)
+        if not snaps or now - snaps[-1]["ts"] > 60:
+            try:
+                mon.flow_one(conn, sym, now, True)
+            except Exception as e:
+                note = f"Order book depth is not available for this coin right now ({str(e)[:80]})."
+    elif not mon:
+        note = "DeepDOM needs NAXIS running with its live connection."
+    snaps = list(getattr(mon, "dom", {}).get(sym, [])) if mon else []
+    trades = list(getattr(mon, "dom_trades", {}).get(sym, []))[-300:] if mon else []
+    ice = mon.ice.current(sym) if mon and hasattr(mon, "ice") else []
+    tick = 0.0
+    if snaps:
+        from .iceberg import tick_of
+        tick = min(tick_of(snaps[-1]["b"]), tick_of(snaps[-1]["a"]))
+    profile = {}
+    for ts, p, q, side in trades:
+        k = round(p / tick) * tick if tick else p
+        x = profile.setdefault(k, [0.0, 0.0])
+        x[0 if side == "buy" else 1] += p * q
+    step = max(1, len(snaps) // 90)
+    return {"symbol": sym, "note": note, "snaps": snaps[::step][-90:], "trades": trades, "icebergs": ice, "tick": tick, "profile": sorted(([k, v[0], v[1]] for k, v in profile.items()))}
+
+
 def api_rate(conn, qs, app):
     return {"rate": currency.rate(conn), "mode": currency.mode(conn), "buy_cost": config.BUY_COST, "sell_cost": config.SELL_COST, "source": "USDT/INR price from CoinDCX market data"}
 
@@ -486,7 +528,7 @@ def api_news(conn, qs, app):
 
 def api_alerts(conn, qs, app):
     where = "WHERE acked=0" if qs.get("unacked", ["0"])[0] == "1" else ""
-    return {"rows": [dict(r) for r in conn.execute(f"SELECT * FROM alerts {where} ORDER BY id DESC LIMIT 60")]}
+    return {"rows": [dict(r) for r in conn.execute(f"SELECT * FROM alerts {where} ORDER BY id DESC LIMIT 60")], "sound": notif.sound_modes(conn)["phone"]}
 
 
 def api_learning(conn, qs, app):
@@ -537,7 +579,7 @@ GET = {"/api/health": api_health, "/api/market": api_market, "/api/coin": api_co
        "/api/chat": api_chat, "/api/home": api_home, "/api/momentum": api_momentum, "/api/orderbook": api_orderbook, "/api/chart": api_chart, "/api/rate": api_rate, "/api/alarms": api_alarms, "/api/tax": api_tax,
        "/api/zones": api_zones, "/api/flow": api_flow, "/api/setup": api_setup, "/api/setups": api_setups, "/api/context": api_context, "/api/guard": api_guard,
        "/api/journal": api_journal, "/api/calibration": api_calibration, "/api/scan": api_scan, "/api/filters": api_filters, "/api/backtest": api_backtest,
-       "/api/auto": api_auto, "/api/events": api_events, "/api/prefs": api_prefs, "/api/compare": api_compare, "/api/agent": api_agent}
+       "/api/auto": api_auto, "/api/events": api_events, "/api/prefs": api_prefs, "/api/compare": api_compare, "/api/agent": api_agent, "/api/notif": api_notif, "/api/dom": api_dom}
 
 
 # ---------------------------------------------------------------- POST handlers
@@ -741,7 +783,7 @@ POST = {"/api/chat": post_chat, "/api/positions/add": post_pos_add, "/api/positi
         "/api/learning/approve": post_approve, "/api/learning/reject": post_reject,
         "/api/learning/rollback": post_rollback, "/api/backup": post_backup, "/api/settings": post_settings,
         "/api/brain/opinion": post_brain_opinion, "/api/momentum/settings": post_momentum_settings, "/api/currency": post_currency, "/api/alarms/add": post_alarm_add, "/api/alarms/delete": post_alarm_delete, "/api/alarms/clear": post_alarm_clear, "/api/tax/settings": post_tax_settings, "/api/guard/settings": post_guard, "/api/journal/set": post_journal, "/api/filters/add": post_filter_add,
-        "/api/filters/delete": post_filter_delete, "/api/filters/alert": post_filter_alert, "/api/auto/settings": post_auto, "/api/prefs": post_prefs, "/api/telegram/test": post_tg_test, "/api/agent/settings": post_agent_settings, "/api/agent/approve": post_agent_approve,
+        "/api/filters/delete": post_filter_delete, "/api/filters/alert": post_filter_alert, "/api/auto/settings": post_auto, "/api/prefs": post_prefs, "/api/telegram/test": post_tg_test, "/api/agent/settings": post_agent_settings, "/api/notif": post_notif, "/api/notif/test": post_notif_test, "/api/agent/approve": post_agent_approve,
         "/api/agent/revoke": post_agent_revoke, "/api/agent/resume": post_agent_resume, "/api/agent/followed": post_agent_followed, "/api/positions/delete": post_pos_delete}
 
 

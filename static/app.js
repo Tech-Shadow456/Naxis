@@ -45,7 +45,15 @@ async function muteMomentum(mute) {
   try { await api("/api/momentum/settings", {notify: mute ? 0 : 1}); toast(mute ? "Momentum alerts muted" : "Momentum alerts on", mute ? "No more pop-ups or phone notifications for momentum. They are still saved on the Momentum page. Turn them back on there." : "You will be notified again.", ""); if (location.hash.startsWith("#/momentum")) route(); }
   catch (e) { toast("Could not change", e.message); }
 }
-function beep() { try { const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain(); o.connect(g); g.connect(a.destination); o.frequency.value = 880; g.gain.value = .15; o.start(); o.stop(a.currentTime + .25); } catch (e) {} }
+let SND = {app: "off", start: "off"}, lastChime = 0;
+async function loadSound() { try { SND = (await api("/api/notif")).sound; } catch (e) { /* keep defaults: silent */ } }
+// Gentle chimes made of soft sine notes. Never a sharp beep, and at most one every 30 seconds so alerts can never sound like a countdown. Off unless you choose it.
+function chime(kind) {
+  try { const ctx = new (window.AudioContext || window.webkitAudioContext)(), notes = kind == "start" ? [392, 523.25, 659.25] : [523.25, 659.25]; const t = ctx.currentTime;
+    notes.forEach((f, i) => { const o = ctx.createOscillator(), g = ctx.createGain(), at = t + i * .17; o.type = "sine"; o.frequency.value = f; g.gain.setValueAtTime(.0001, at); g.gain.exponentialRampToValueAtTime(kind == "start" ? .05 : .035, at + .05); g.gain.exponentialRampToValueAtTime(.0001, at + .6); o.connect(g); g.connect(ctx.destination); o.start(at); o.stop(at + .65); });
+    setTimeout(() => ctx.close(), 1600); } catch (e) { /* sound is optional */ }
+}
+function beep() { if (SND.app != "soft") return; const n = Date.now(); if (n - lastChime < 30000) return; lastChime = n; chime("alert"); }
 function setTimer(fn, ms) { if (timer) clearInterval(timer); timer = setInterval(() => fn().catch(e => console.log(e)), ms); }
 
 const compact = v => v == null ? "–" : Math.abs(v) >= 1e9 ? (v / 1e9).toFixed(2) + "B" : Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(2) + "M" : Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(1) + "k" : Number(v).toFixed(0);
@@ -75,7 +83,7 @@ async function toggleCurrency() {
 function setTheme(t, save = true) {
   document.documentElement.dataset.theme = t;
   if (save) { try { localStorage.setItem("naxis_theme", t); } catch (e) { /* blocked */ } }
-  const mt = document.querySelector('meta[name="theme-color"]'); if (mt) mt.content = t == "light" ? "#f3f6fb" : "#070a12"; renderToggles();
+  const mt = document.querySelector('meta[name="theme-color"]'); if (mt) mt.content = t == "light" ? "#e3f5ee" : "#03100c"; renderToggles();
 }
 const toggleTheme = () => setTheme(document.documentElement.dataset.theme == "light" ? "dark" : "light");
 function renderToggles() {
@@ -226,19 +234,24 @@ async function pageCoin(sym) {
     $("#pshow").onclick = () => { planLines = planLines.length ? [] : [{price: p.entry, color: "#1a8fd8", label: "entry"}, {price: p.stop, color: "#ef4a5b", label: "stop"}, {price: p.t1, color: "#22b573", label: "T1"}, {price: p.t2, color: "#22b573", label: "T2"}]; if (last) chart.setLines(coinLines(last)); };
     $("#puse").onclick = () => { openTab("analysis"); setTimeout(() => { if ($("#se")) { $("#se").value = Number(p.entry.toPrecision(7)); $("#ss").value = Number(p.stop.toPrecision(7)); $("#se").dispatchEvent(new Event("input")); } }, 60); };
   }
-  function renderFlow(f) {
+  function renderFlow(f, dm) {
     const h = $("#flowhost"); if (!h) return;
     const row = (t, d) => { const tot = d.buy + d.sell, b = tot > 0 ? d.buy / tot * 100 : 50; return `<div class="flrow"><span>${t}</span><div class="split"><i class="g" style="width:${b}%"></i><i class="r" style="width:${100 - b}%"></i></div><b class="${cls(d.delta)}">${tot > 0 ? (d.ratio >= 0 ? "+" : "") + Math.round(d.ratio * 100) + "%" : "–"}</b><small class="muted">buy ${vols(sym, d.buy)} · sell ${vols(sym, d.sell)} · ${d.trades} trades</small></div>`; };
-    h.innerHTML = (f.note ? `<div class="note">${esc(f.note)}</div>` : "") + `<div class="muted" style="margin-bottom:6px">Real trades that happened, split by who started them: a <b>buy</b> means a buyer paid the sellers' price, a <b>sell</b> means a seller hit the buyers' price. Net up = buyers are in control.</div>` +
+    const ice = (dm && dm.icebergs) || [];
+    h.innerHTML = `<h3>DeepDOM: depth over time, trades and hidden orders</h3><canvas id="domcv" class="pcv" style="height:230px"></canvas>
+      <div class="muted" style="font-size:11px">Brighter green = more buyers waiting at that price, brighter red = more sellers. Dots are real trades (green = buyer started it). The bars on the right show where most trading happened. 🧊 lines mark a suspected <b>iceberg</b>: a hidden big order that keeps absorbing trades without ever showing its full size. It is an inference from public data, a clue and not proof.</div>
+      ${ice.length ? ice.map(i => `<div class="mrow"><span>🧊</span><span class="setwhy" style="white-space:normal">Hidden <b>${i.side == "bid" ? "buyer" : "seller"}</b> at ${pxs(sym, i.price)}: about ${vols(sym, i.usd)} traded into it, ${i.hits} hits, it never showed more than ${vols(sym, i.visible_max)}</span></div>`).join("") : "<div class='muted'>No iceberg detected right now.</div>"}
+      ` + (f.note ? `<div class="note">${esc(f.note)}</div>` : "") + `<div class="muted" style="margin:10px 0 6px">Real trades that happened, split by who started them: a <b>buy</b> means a buyer paid the sellers' price, a <b>sell</b> means a seller hit the buyers' price. Net up = buyers are in control.</div>` +
       row("Last 5 min", f.d5) + row("Last 15 min", f.d15) + row("Last 60 min", f.d60) +
       `<h3>Large trades</h3>${f.large.map(e => `<div class="mrow"><span>🐋</span><span class="setwhy">${esc(e.text)}</span><span class="muted mr-end">${ago(e.ts)}</span></div>`).join("") || "<div class='muted'>None yet.</div>"}
       <h3>Wall history ${f.fake_walls_3h ? `<span class="tag warn">${f.fake_walls_3h} pulled in 3h</span>` : ""}</h3>${f.wall_events.map(e => `<div class="mrow"><span>🧱</span><span class="setwhy">${esc(e.text)}</span><span class="muted mr-end">${ago(e.ts)}</span></div>`).join("") || "<div class='muted'>No wall has appeared or vanished yet. A wall that disappears while price stays away is often fake.</div>"}
       ${f.book ? `<h3>Order book now</h3><div class="muted">${esc(f.book.verdict)} · buyers ${Math.round(f.book.buy_share)}% · ${esc(f.book.liquidity)} · spread ${f.book.spread.toFixed(2)}%</div>` : ""}`;
+    if (dm && $("#domcv")) drawDeepDom($("#domcv"), dm, conv(sym));
   }
   async function refreshInsight() {
     try {
-      const [z, f, s2] = await Promise.all([api("/api/zones?symbol=" + sym), api("/api/flow?symbol=" + sym), api("/api/setup?symbol=" + sym)]);
-      chart.setZones(z); chart.setFlow(f); setupD = s2; renderSetup(s2); renderFlow(f);
+      const [z, f, s2, dm] = await Promise.all([api("/api/zones?symbol=" + sym), api("/api/flow?symbol=" + sym), api("/api/setup?symbol=" + sym), api("/api/dom?symbol=" + sym)]);
+      chart.setZones(z); chart.setFlow(f); chart.setDom(dm); setupD = s2; renderSetup(s2); renderFlow(f, dm);
     } catch (e) { /* try again on the next round */ }
   }
   async function refreshAlarms() { try { myAlarms = (await api("/api/alarms?symbol=" + encodeURIComponent(sym))).active; } catch (e) { myAlarms = []; } if (last) chart.setLines(coinLines(last)); }
@@ -453,8 +466,8 @@ async function pageTrader() {
     <div class="grid two" style="margin-top:14px"><div class="card"><h2>The exam (pass marks are yours)</h2>${ex.criteria.map(c => `<div class="chk ${c.ok ? "ok" : "bad"}"><i>${c.ok ? "✔" : "✖"}</i><div><b>${esc(c.label)}</b><div class="muted">now ${c.value == null ? "–" : c.value} · needs ${esc(c.need)}</div></div></div>`).join("")}
       <div class="muted" style="margin-top:8px">All of them must pass. Random entries win about ${Math.round(d.obs.judged ? d.obs.up_a / d.obs.judged * 100 : 0)}% on the 1-hour style; you need about ${Math.round(d.breakeven_a)}% just to cover fees, GST and TDS.</div></div>
     <div class="card"><h2>Right now</h2>${nowTrade}<h2 style="margin-top:14px">Paper wallet</h2><div class="tiles">${[["Equity", inr(d.equity), cls(d.equity - st.wallet)], ["Return", pct(m.ret, 2), cls(m.ret)], ["Trades", m.n, ""], ["Win rate", m.win == null ? "–" : Math.round(m.win * 100) + "%", ""], ["Profit factor", m.pf == null ? "–" : m.pf.toFixed(2), ""], ["Worst drop", m.dd.toFixed(1) + "%", ""]].map(([t, v, c]) => `<div class="tile"><span>${t}</span><b class="${c}">${v}</b></div>`).join("")}</div><canvas id="trcv" class="pcv" style="margin-top:10px"></canvas></div></div>
-    <div class="card" style="margin-top:14px"><h2>What it has learned</h2><div class="muted">${d.obs.total} observations, ${d.obs.judged} judged, ${d.rules.length} trusted rule${d.rules.length == 1 ? "" : "s"}, ${d.dropped} dropped. A rule is trusted only if it was profitable on older data and still on newer data it never used to find the rule.</div>
-      ${d.rules.map(r => `<div class="chk ok"><i>✔</i><div><b>${esc(r.text)}</b><div class="muted">${esc(d.configs[r.cfg].label)} · found in ${r.n} cases: ${Math.round(r.win_rate * 100)}% won, average ${pct(r.avg_net * 100, 2)} · on newer data ${r.val_n} cases, ${Math.round(r.val_win * 100)}% won, average ${pct(r.val_avg * 100, 2)}</div></div></div>`).join("") || "<div class='muted' style='margin-top:8px'>Nothing has passed yet. That is a normal and honest answer: most patterns are luck, and fees (about 2.2%) make small edges disappear.</div>"}</div>
+    <div class="card" style="margin-top:14px"><h2>What it has learned</h2><div class="muted">${d.obs.total} observations, ${d.obs.judged} judged, ${d.rules.length} trusted rule${d.rules.length == 1 ? "" : "s"}, ${d.probation.length} on probation, ${d.dropped} dropped. A rule is trusted only if it was profitable on older data and still on newer data it never used to find the rule.</div>
+      ${d.probation.map(r => `<div class="chk warn"><i>⏳</i><div><b>${esc(r.text)}</b><div class="muted">On probation: ${r.fwd_n || 0} of ${d.fwd_min} new cases seen so far${r.fwd_avg == null ? "" : ", average " + pct(r.fwd_avg * 100, 2)}. It may only trade after it wins on new cases it never saw. Found earlier: ${r.n} separate cases, ${Math.round(r.win_rate * 100)}% won.</div></div></div>`).join("")}${d.rules.map(r => `<div class="chk ok"><i>✔</i><div><b>${esc(r.text)}</b><div class="muted">${esc(d.configs[r.cfg].label)} · found in ${r.n} separate cases: ${Math.round(r.win_rate * 100)}% won, average ${pct(r.avg_net * 100, 2)} · on newer data ${r.val_n} cases, ${Math.round(r.val_win * 100)}% won, average ${pct(r.val_avg * 100, 2)}</div></div></div>`).join("") || "<div class='muted' style='margin-top:8px'>Nothing has passed yet. That is a normal and honest answer: most patterns are luck, and fees (about 2.2%) make small edges disappear.</div>"}</div>
     <div class="card" style="margin-top:14px"><h2>Signals</h2>${d.signals.map(s => `<div class="mrow"><span class="lchip ${s.action == "BUY" ? "go" : s.action == "SELL" ? "avoid" : "caution"}">${s.action}</span><span class="setwhy" style="white-space:normal">${esc(fx.mode == "INR" ? atext({message: s.text, symbol: s.symbol}) : s.text)}</span><span class="muted mr-end">${ago(s.ts)}</span>${s.action == "BUY" && !s.followed ? `<button class="ghost" data-fol="${s.id}">I bought this</button>` : s.followed ? '<span class="muted">followed</span>' : ""}</div>`).join("") || "<div class='muted'>No signals yet. Signals appear only after you approve it.</div>"}</div>
     <div class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><h2>Settings</h2><button class="ghost" id="tset">${editing ? "Hide" : "Show"}</button></div>${editing ? `<div class="muted" style="margin-bottom:8px">Your own money for sizing the signals (rupees) and how much of it you accept losing on one trade. The paper wallet and pass marks are below.</div>
       <div class="row"><label class="muted">Your budget ₹ <input id="u1" size="9" value="${st.user_budget}"></label><label class="muted">Risk % per trade <input id="u2" size="4" value="${st.user_risk}"></label><label class="muted">Paper wallet ₹ <input id="u3" size="9" value="${st.wallet}"></label><label class="muted">Max open <input id="u4" size="3" value="${st.max_open}"></label></div>
@@ -500,6 +513,33 @@ async function pageLab() {
   async function cal() { const c = await api("/api/calibration?source=" + $("#cs2").value);
     $("#cres").innerHTML = `<div class="muted">${c.n} judged predictions. ${esc(c.verdict)}${c.brier != null ? " Brier score " + c.brier.toFixed(3) + " (lower is better, 0.25 is a coin toss)." : ""}</div><table style="margin-top:8px"><thead><tr><th>NAXIS said</th><th>Predictions</th><th>Really reached +4% first</th><th></th></tr></thead><tbody>${c.bins.filter(b => b.n).map(b => `<tr><td>${Math.round(b.lo * 100)}-${Math.round(b.hi * 100)}%</td><td>${b.n}</td><td>${Math.round(b.actual * 100)}%</td><td><div class="split" style="width:120px"><i class="${b.actual >= b.pred ? "g" : "r"}" style="width:${Math.round(b.actual * 100)}%"></i></div></td></tr>`).join("") || "<tr><td colspan=4 class='muted'>No judged predictions yet.</td></tr>"}</tbody></table><div class="muted" style="margin-top:8px">If the middle column is close to what NAXIS said, the percentages are honest. Far apart means they are not.</div>`; }
   $("#cs2").onchange = cal; auto(); cal();
+}
+
+async function pageNotif() {
+  $("#view").innerHTML = `<h1>Notifications</h1><div class="sub">You decide how every kind of alert behaves. <b>Loud</b> = pop-up and phone notification. <b>Silent</b> = saved in Alerts, with no pop-up and no sound. <b>Off</b> = not created at all.</div><div id="nf"></div>`;
+  const save = async b => { try { await api("/api/notif", b); } catch (e) { toast("Could not save", e.message); } draw(); await loadSound(); };
+  async function draw() {
+    const n = await api("/api/notif"), snd = n.sound;
+    $("#nf").innerHTML = `<div class="card"><h2>Sound (no beeping, ever)</h2><div class="muted" style="margin-bottom:8px">Alerts never use a sharp beep. At most one soft sound or buzz is played every 30 seconds, even when many alerts arrive together.</div>
+      <div class="row"><label class="muted">Phone notification <select id="sp"><option value="soft">Soft (your phone's own tone)</option><option value="vibrate">Vibrate only</option><option value="silent">Silent</option></select></label>
+      <label class="muted">Sound inside the app <select id="sa"><option value="off">Off</option><option value="soft">Soft chime</option></select></label>
+      <label class="muted">Opening sound <select id="ss"><option value="off">Off</option><option value="soft">Gentle chime</option></select></label></div>
+      <div class="muted" style="margin-top:6px">To pick a different phone tone: Android Settings, Apps, NAXIS, Notifications.</div><div class="row" style="margin-top:8px"><button class="ghost" id="ntest">Send a test notification</button></div></div>
+    <div class="card" style="margin-top:14px"><h2>Focus mode</h2><label class="row"><input type="checkbox" id="nfo" ${n.focus ? "checked" : ""}> Only make noise for the coins I hold, watch or set alarms on. Everything else becomes silent (still saved in Alerts).</label>
+      <div class="muted" style="margin:8px 0">Right now these coins make noise: <b>${n.focus_symbols.length ? n.focus_symbols.map(esc).join(", ") : "none yet (buy a coin in Portfolio, set an alarm, or watch a coin)"}</b>. Price alarms, the risk guard, the daily summary and Trader signals are never muted by focus mode.</div>
+      <div class="row"><input id="npin" style="flex:1" placeholder="Extra coins to always hear about, e.g. SOLUSDT, BTCUSDT" value="${esc(n.pins)}"><button class="ghost" id="npsv">Save</button></div>
+      <div class="row" style="margin-top:8px"><button class="ghost" id="pall">Everything loud</button><button class="ghost" id="pfoc">Only my coins</button><button class="ghost" id="psil">Everything silent</button></div></div>
+    ${n.groups.map(g => `<div class="card" style="margin-top:14px"><h2>${esc(g.name)}</h2>${g.items.map(it => `<div class="nrow"><div><b>${esc(it.label)}</b><div class="muted">${esc(it.desc)}</div></div><div class="seg" data-k="${it.kind}">${[["on", "Loud"], ["silent", "Silent"], ["off", "Off"]].map(([m, l]) => `<button class="${it.mode == m ? "on" : ""}" data-m="${m}">${l}</button>`).join("")}</div></div>`).join("")}</div>`).join("")}
+    <div class="muted" style="margin:10px 4px">Quiet hours, muted coins and the daily summary time are in Settings. Turning off an alarm or the risk guard means you will not be warned about your positions.</div>`;
+    $("#sp").value = snd.phone; $("#sa").value = snd.app; $("#ss").value = snd.start;
+    $("#sp").onchange = () => save({sound_phone: $("#sp").value}); $("#sa").onchange = () => { save({sound_app: $("#sa").value}); if ($("#sa").value == "soft") chime("alert"); }; $("#ss").onchange = () => { save({sound_start: $("#ss").value}); if ($("#ss").value == "soft") chime("start"); };
+    $("#ntest").onclick = async () => { await api("/api/notif/test", {}); toast("Sent", "A test notification was created."); };
+    $("#nfo").onchange = () => save({focus: $("#nfo").checked}); $("#npsv").onclick = () => save({pins: $("#npin").value});
+    const all = m => { const modes = {}; n.groups.forEach(g => g.items.forEach(it => modes[it.kind] = m)); return modes; };
+    $("#pall").onclick = () => save({modes: all("on"), focus: false}); $("#psil").onclick = () => save({modes: all("silent")}); $("#pfoc").onclick = () => save({modes: all("on"), focus: true});
+    document.querySelectorAll(".seg").forEach(sg => sg.querySelectorAll("button").forEach(b => b.onclick = () => save({modes: {[sg.dataset.k]: b.dataset.m}})));
+  }
+  await draw();
 }
 
 async function pageTax() {
@@ -700,14 +740,14 @@ let hiddenAt = 0; document.addEventListener("visibilitychange", () => { if (docu
 async function loadTape() { try { const h = await api("/api/home"), items = h.gainers.slice(0, 6).concat(h.losers.slice(0, 6)); if (!items.length) return; const one = items.map(r => `<span class="tp"><b>${esc(r.symbol.replace(/(USDT|INR)$/, ""))}</b> ${pxs(r.symbol, r.price)} <i class="${cls(r.change_24h)}">${pct(r.change_24h, 1)}</i></span>`).join("");
   $("#tapein").innerHTML = `<span class="tp mood ${h.mood.regime}">${esc(h.mood.regime.toUpperCase())}</span>` + one + one; $("#tape").hidden = false; } catch (e) { /* tape is decoration */ } }
 // ------------------------------------------------------------------ router and alerts
-const pages = {home: pageHome, market: pageMarket, positions: pagePositions, heatmap: pageHeatmap, alarms: pageAlarms, momentum: pageMomentum, tax: pageTax, scanner: pageScanner, trader: pageTrader, lab: pageLab, compare: pageCompare, predictions: pagePredictions, news: pageNews, learning: pageLearning, alerts: pageAlerts, settings: pageSettings};
+const pages = {home: pageHome, market: pageMarket, positions: pagePositions, heatmap: pageHeatmap, alarms: pageAlarms, momentum: pageMomentum, tax: pageTax, notif: pageNotif, scanner: pageScanner, trader: pageTrader, lab: pageLab, compare: pageCompare, predictions: pagePredictions, news: pageNews, learning: pageLearning, alerts: pageAlerts, settings: pageSettings};
 async function route() {
   if (timer) clearInterval(timer);
   if (window.__obTimer) clearInterval(window.__obTimer);
   const parts = (location.hash || "#/home").slice(2).split("/"), name = parts[0] || "home";
   $("#view").className = ["home", "coin", "market", "heatmap"].includes(name) ? "fit" : "";
   document.querySelectorAll("nav a[data-r], .sheet a[data-r]").forEach(a => a.classList.toggle("on", a.dataset.r == name || (name == "coin" && a.dataset.r == "market")));
-  const inMore = ["positions", "alarms", "tax", "scanner", "trader", "lab", "compare", "predictions", "news", "learning", "alerts", "settings"].includes(name); const bm = $("#bm"); if (bm) bm.classList.toggle("on", inMore);
+  const inMore = ["positions", "alarms", "tax", "notif", "scanner", "trader", "lab", "compare", "predictions", "news", "learning", "alerts", "settings"].includes(name); const bm = $("#bm"); if (bm) bm.classList.toggle("on", inMore);
   try { name == "coin" ? await pageCoin(decodeURIComponent(parts[1] || "")) : await (pages[name] || pageHome)(); }
   catch (e) { $("#view").innerHTML = "<div class='note'>Could not load this page: " + esc(e.message) + "</div>"; }
 }
@@ -743,6 +783,7 @@ $("#eye").onclick = () => setHide(!document.documentElement.classList.contains("
 $("#lockbtn").onclick = tryUnlock; $("#lockin").onkeydown = e => { if (e.key == "Enter") tryUnlock(); }; $("#mlock").onclick = () => { $("#more").hidden = true; if (hasPin()) lockNow(); else toast("No PIN yet", "Set one in Settings, Privacy."); };
 if (hasPin()) lockNow();
 loadTape(); setInterval(loadTape, 30000);
+loadSound().then(() => { if (SND.start == "soft") chime("start"); });
 setTimeout(() => { const sp = $("#splash"); if (sp) { sp.classList.add("hide"); setTimeout(() => sp.remove(), 700); } }, 1700);
 $("#refresh").onclick = async () => { const b = $("#refresh"); b.classList.add("spin"); try { await Promise.all([loadRate(), poll(), route()]); } finally { setTimeout(() => b.classList.remove("spin"), 500); } };
 $("#mreload").onclick = () => location.reload();
