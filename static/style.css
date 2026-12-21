@@ -1,5 +1,5 @@
 :root,:root[data-theme="dark"]{--bg:#070a12;--panel:#0f1523;--panel2:#161e31;--line:#1f2a40;--text:#e3e9f5;--muted:#8591a9;--accent:#4cc2ff;--accent2:#7b61ff;--up:#2ee59d;--down:#ff5470;--warn:#ffb84d;
---ov:255,255,255;--aside-bg:var(--aside-bg);--header-bg:var(--header-bg);--bottom-bg:var(--bottom-bg);--toast-bg:var(--toast-bg);--glass:var(--glass);--shadow:var(--shadow);
+--ov:255,255,255;--aside-bg:rgba(10,14,24,.78);--header-bg:rgba(7,10,18,.86);--bottom-bg:rgba(10,14,24,.92);--toast-bg:rgba(15,21,35,.96);--glass:rgba(255,255,255,.035);--shadow:rgba(0,0,0,.45);
 --big1:#ffffff;--big2:#b9c6e6;--on-accent:#ffffff;--nav-on:#ffffff;--scroll:#2a3550;--card-hover:#2c3b5c;--glow1:rgba(123,97,255,.14);--glow2:rgba(46,229,157,.10);
 --chart-bg:#0b0f1a;--chart-grid:rgba(255,255,255,.06);--chart-txt:#8b96ad;--chart-tag:#04120b;--chart-cross:rgba(255,255,255,.4);color-scheme:dark}
 :root[data-theme="light"]{--bg:#f2f5fa;--panel:#ffffff;--panel2:#edf1f7;--line:#dbe3ee;--text:#142033;--muted:#5d6b84;--accent:#0b7fd1;--accent2:#6a4de0;--up:#0e9f6e;--down:#e0334f;--warn:#b86e00;
@@ -7,7 +7,12 @@
 --big1:#0b1424;--big2:#3b4d70;--on-accent:#ffffff;--nav-on:#0b1424;--scroll:#c3cee0;--card-hover:#b9c7dd;--glow1:rgba(106,77,224,.10);--glow2:rgba(11,127,209,.08);
 --chart-bg:#ffffff;--chart-grid:rgba(15,23,42,.08);--chart-txt:#5d6b84;--chart-tag:#ffffff;--chart-cross:rgba(15,23,42,.45);color-scheme:light}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-feature-settings:"ss01" 1,"cv05" 1}
+.mono,.big,code,pre{font-family:"JetBrains Mono","SFMono-Regular",Menlo,Consolas,monospace}
+.nico{width:18px;height:18px;flex:none;display:inline-block;vertical-align:middle;color:currentColor}
+.nico.sm{width:15px;height:15px}
+nav a .nico{width:19px;height:19px}
+button .nico,.hbtn .nico{width:17px;height:17px}
 a{color:var(--accent);text-decoration:none}
 #app{display:flex;min-height:100vh}
 aside{width:190px;background:var(--aside-bg);border-right:1px solid var(--line);padding:16px 10px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column}

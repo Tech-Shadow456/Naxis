@@ -216,6 +216,7 @@ class Monitor:
         risk.check_alert(conn, now)
 
     def agent_learn_cycle(self, conn):
+        agent.bootstrap(conn)        # no-op after the first run; safety net for installs that backfilled before this existed
         agent.learn(conn)
 
     def maybe_predict(self, conn, res, meta, mid, ob, extra, an=None):

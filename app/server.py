@@ -7,7 +7,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent, alarms, notif, autopaper, backtest, calib, context, events, journal, risk, scan, setup, summary as summary_mod, telegram, tradebook, walls, zones, tax, assistant, backup, brain, config, currency, db, evaluator, learning, market, momentum, news, orderbook, paper, scanner
+from . import agent, alarms, notif, autopaper, backtest, calib, context, events, journal, license, risk, scan, setup, summary as summary_mod, telegram, tradebook, walls, zones, tax, assistant, backup, brain, config, currency, db, evaluator, learning, market, momentum, news, orderbook, paper, scanner
 from .indicators import rsi as rsi_fn, sma, ema_series, vwap_series, atr_series, macd_series, boll_series
 
 
@@ -399,6 +399,14 @@ def api_rate(conn, qs, app):
     return {"rate": currency.rate(conn), "mode": currency.mode(conn), "buy_cost": config.BUY_COST, "sell_cost": config.SELL_COST, "source": "USDT/INR price from CoinDCX market data"}
 
 
+def post_license_activate(conn, body, app):
+    return license.activate(conn, str(body.get("key", "")))
+
+
+def post_license_deactivate(conn, body, app):
+    return license.deactivate(conn)
+
+
 def post_currency(conn, body, app):
     m = str(body.get("mode", "")).upper()
     if m not in ("USD", "INR"):
@@ -542,6 +550,10 @@ def api_settings(conn, qs, app):
             "brain": brain.status()}
 
 
+def api_license(conn, qs, app):
+    return license.status(conn)
+
+
 def api_momentum(conn, qs, app):
     rows = [dict(r) for r in conn.execute(
         "SELECT id,ts,symbol,rule,gain,entry_price,status,outcome,risky,risk_note FROM momentum_signals ORDER BY id DESC LIMIT 60")]
@@ -579,7 +591,8 @@ GET = {"/api/health": api_health, "/api/market": api_market, "/api/coin": api_co
        "/api/chat": api_chat, "/api/home": api_home, "/api/momentum": api_momentum, "/api/orderbook": api_orderbook, "/api/chart": api_chart, "/api/rate": api_rate, "/api/alarms": api_alarms, "/api/tax": api_tax,
        "/api/zones": api_zones, "/api/flow": api_flow, "/api/setup": api_setup, "/api/setups": api_setups, "/api/context": api_context, "/api/guard": api_guard,
        "/api/journal": api_journal, "/api/calibration": api_calibration, "/api/scan": api_scan, "/api/filters": api_filters, "/api/backtest": api_backtest,
-       "/api/auto": api_auto, "/api/events": api_events, "/api/prefs": api_prefs, "/api/compare": api_compare, "/api/agent": api_agent, "/api/notif": api_notif, "/api/dom": api_dom}
+       "/api/auto": api_auto, "/api/events": api_events, "/api/prefs": api_prefs, "/api/compare": api_compare, "/api/agent": api_agent, "/api/notif": api_notif, "/api/dom": api_dom,
+       "/api/license": api_license}
 
 
 # ---------------------------------------------------------------- POST handlers
@@ -784,7 +797,8 @@ POST = {"/api/chat": post_chat, "/api/positions/add": post_pos_add, "/api/positi
         "/api/learning/rollback": post_rollback, "/api/backup": post_backup, "/api/settings": post_settings,
         "/api/brain/opinion": post_brain_opinion, "/api/momentum/settings": post_momentum_settings, "/api/currency": post_currency, "/api/alarms/add": post_alarm_add, "/api/alarms/delete": post_alarm_delete, "/api/alarms/clear": post_alarm_clear, "/api/tax/settings": post_tax_settings, "/api/guard/settings": post_guard, "/api/journal/set": post_journal, "/api/filters/add": post_filter_add,
         "/api/filters/delete": post_filter_delete, "/api/filters/alert": post_filter_alert, "/api/auto/settings": post_auto, "/api/prefs": post_prefs, "/api/telegram/test": post_tg_test, "/api/agent/settings": post_agent_settings, "/api/notif": post_notif, "/api/notif/test": post_notif_test, "/api/agent/approve": post_agent_approve,
-        "/api/agent/revoke": post_agent_revoke, "/api/agent/resume": post_agent_resume, "/api/agent/followed": post_agent_followed, "/api/positions/delete": post_pos_delete}
+        "/api/agent/revoke": post_agent_revoke, "/api/agent/resume": post_agent_resume, "/api/agent/followed": post_agent_followed, "/api/positions/delete": post_pos_delete,
+        "/api/license/activate": post_license_activate, "/api/license/deactivate": post_license_deactivate}
 
 
 class Handler(BaseHTTPRequestHandler):

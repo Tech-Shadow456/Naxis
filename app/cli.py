@@ -72,6 +72,11 @@ def cmd_backfill(n):
         print("\nNothing saved. Run:  python3 -m app.cli diagnose   and send the output to Claude.")
     else:
         print(f"Done. {ok} coins saved. Next: python3 -m app.cli train")
+        from . import agent
+        r = agent.bootstrap(conn)
+        if r.get("done"):
+            print(f"NAXIS Trader: replayed this saved history into {r['done']} judged observations across {r['coins']} coins, "
+                  f"so it can start looking for rules now instead of waiting weeks. Run:  python3 -m app.cli run")
 
 
 def show_train(res):

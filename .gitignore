@@ -12,3 +12,8 @@ android/app/build/
 android/build/
 android/.gradle/
 *.apk
+
+# License signing key: NEVER commit this. Whoever has it can issue unlimited license keys.
+tools/naxis_private.pem
+*.pem.bak
+

@@ -3,8 +3,8 @@ import json
 import random
 import time
 
-from app import agent, db, server
-from tests.helpers import Base
+from app import agent, db, market, server
+from tests.helpers import Base, make_candles
 
 
 def put_price(conn, sym, p, ts=None):
@@ -218,7 +218,7 @@ class TraderTests(Base):
         db.set_setting(self.conn, "agent_approved", 1)
         now = int(time.time()); agent.cycle(self.conn, [fake_assessment()], now=now)
         buy = self.conn.execute("SELECT * FROM alerts WHERE kind='trader_buy'").fetchone()
-        self.assertIn("BUY AAAUSDT", buy["title"]); self.assertEqual(buy["acked"], 0)
+        self.assertIn("Setup spotted: AAAUSDT", buy["title"]); self.assertEqual(buy["acked"], 0)
         sig = self.conn.execute("SELECT * FROM agent_signals WHERE action='BUY'").fetchone()
         self.assertGreater(sig["qty_user"], 0)
         self.assertLessEqual(sig["qty_user"] * 100 * 90, 50000 * 0.25 + 1)                           # never more than 25% of your budget
@@ -253,3 +253,34 @@ class TraderTests(Base):
             agent.save_settings(self.conn, {"risk_pct": 40})
         with self.assertRaises(ValueError):
             agent.followed(self.conn, 999)
+
+
+class BootstrapTests(Base):
+    def load(self, coins=4, days=14):
+        n = days * 288 + 60
+        market.store_candles(self.conn, "BTCUSDT", make_candles(n, seed=1, vol=0.01))
+        for i in range(coins):
+            market.store_candles(self.conn, f"C{i}USDT", make_candles(n, seed=i + 10, vol=0.012))
+
+    def test_bootstrap_turns_saved_candles_into_judged_observations(self):
+        self.load()
+        r = agent.bootstrap(self.conn)
+        self.assertGreater(r["done"], 300)                                                         # enough to mine from, immediately
+        n_days = len({row[0] // 86400 for row in self.conn.execute("SELECT ts FROM agent_obs")})
+        self.assertGreaterEqual(n_days, agent.MIN_DAYS_DATA)
+        for row in self.conn.execute("SELECT a_out, b_out, feats FROM agent_obs LIMIT 20"):
+            self.assertTrue(row["a_out"] or row["b_out"])                                          # every kept row is judged
+            toks = json.loads(row["feats"])
+            self.assertTrue(any(t.startswith("trend=") for t in toks))
+            self.assertFalse(any(t.startswith("book=") or t.startswith("flow=") for t in toks))     # never guessed
+
+    def test_bootstrap_runs_once_and_mining_can_use_its_data(self):
+        self.load()
+        first = agent.bootstrap(self.conn)
+        again = agent.bootstrap(self.conn)
+        self.assertEqual(again, {"done": 0, "reason": "already bootstrapped"})
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM agent_obs").fetchone()[0], first["done"])
+        agent.mine(self.conn, "a")                                                                  # should run without error on real, honest data
+
+    def test_bootstrap_with_no_candles_says_so(self):
+        self.assertEqual(agent.bootstrap(self.conn), {"done": 0, "reason": "no saved candles yet \u2014 run a backfill first"})
