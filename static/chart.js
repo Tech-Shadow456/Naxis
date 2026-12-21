@@ -166,7 +166,21 @@ const NChart = (() => {
       }
       if (st.ind.vol && D.hasVol) {
         let vmax = 0; for (let i = L.start; i < L.end; i++) vmax = Math.max(vmax, D.v[i]); vmax = vmax || 1; c.globalAlpha = .32;
-        for (let i = L.start; i < L.end; i++) { const bh = D.v[i] / vmax * ph * .18; c.fillStyle = D.c[i] >= D.o[i] ? TH.up : TH.dn; c.fillRect(L.x(i) - L.w * .35, ph - bh, Math.max(1, L.w * .7), bh); }
+        // Real buy/sell split, candle by candle, where NAXIS has watched this coin's trades (5-minute view only).
+        // Otherwise the bar falls back to the classic "green if price closed up" guess every other app shows.
+        const bySplit = (D.sec == 300 && FL && FL.candle_delta) ? new Map(FL.candle_delta.map(d => [d[0], d])) : null;
+        for (let i = L.start; i < L.end; i++) {
+          const x0 = L.x(i) - L.w * .35, bw = Math.max(1, L.w * .7);
+          const row = bySplit && bySplit.get(D.t[i]);
+          if (row && (row[2] + row[3]) > 0) {
+            const buy = row[2], sell = row[3], tot = buy + sell, bh = D.v[i] / vmax * ph * .18;
+            const buyH = bh * buy / tot, sellH = bh - buyH;
+            c.fillStyle = TH.up; c.fillRect(x0, ph - buyH, bw, buyH);
+            c.fillStyle = TH.dn; c.fillRect(x0, ph - bh, bw, sellH);
+          } else {
+            const bh = D.v[i] / vmax * ph * .18; c.fillStyle = D.c[i] >= D.o[i] ? TH.up : TH.dn; c.fillRect(x0, ph - bh, bw, bh);
+          }
+        }
         c.globalAlpha = 1;
       }
       if (lineLike) {
@@ -182,6 +196,9 @@ const NChart = (() => {
         }
       }
       const items = [];
+      if (st.ind.vol && D.hasVol) items.push(D.sec == 300 && FL && FL.candle_delta && FL.candle_delta.length ?
+        ["Volume: green = real buying, red = real selling (watched trades)", TH.txt] :
+        ["Volume (open the Order flow tab on this coin to split it into real buy vs sell)", TH.txt]);
       if (st.ind.ema) { polyline(c, ind.ema9, y, IC.ema9); polyline(c, ind.ema21, y, IC.ema21); polyline(c, ind.ema50, y, IC.ema50);
         items.push(["EMA9 " + fmt(ind.ema9[i0]), IC.ema9], ["21 " + fmt(ind.ema21[i0]), IC.ema21], ["50 " + fmt(ind.ema50[i0]), IC.ema50]); }
       if (st.ind.vwap) { if (D.hasVol && D.sec < 86400) { polyline(c, ind.vwap, y, IC.vwap, 1.6); items.push(["VWAP " + fmt(ind.vwap[i0]), IC.vwap]); } else items.push(["VWAP needs volume and an intraday time frame", TH.txt]); }
@@ -329,13 +346,13 @@ const NChart = (() => {
 
     function down(p, touch) {
       if (!D || !D.n || !L) return; ptr = p;
-      if (p.y > mainH()) { g = {kind: "pan", x0: p.x, off0: view.off, moved: false}; return; }
+      if (p.y > mainH()) { g = {kind: "pan", x0: p.x, y0: p.y, off0: view.off, moved: false}; return; }
       if (["trend", "rect", "fib", "measure"].includes(tool)) { draft = {id: uid(), k: tool, a: dataOf(p), b: dataOf(p), col: st.col}; g = {kind: "draw", x0: p.x, y0: p.y, moved: false}; return; }
       if (["hline", "vline", "text", "alarm"].includes(tool)) { g = {kind: "place", x0: p.x, y0: p.y, p, moved: false}; return; }
       const h = hit(p);
       if (h) { sel = h.id; const d = all().find(x => x.id == h.id); g = {kind: "drag", id: h.id, part: h.part, x0: p.x, y0: p.y, moved: false, init: JSON.parse(JSON.stringify(d)),
         ia: d.a && d.a.t != null && d.a.p != null ? ptOf(d.a) : null, ib: d.b ? ptOf(d.b) : null, snapped: false}; bars(); sched(); }
-      else { if (sel) { sel = null; bars(); } g = {kind: "pan", x0: p.x, off0: view.off, moved: false}; }
+      else { if (sel) { sel = null; bars(); } g = {kind: "pan", x0: p.x, y0: p.y, off0: view.off, moved: false}; }
     }
     function move(p) {
       if (!D || !D.n || !L) return;
@@ -379,7 +396,17 @@ const NChart = (() => {
       if (!D || !D.n || !L) return;
       if (pinch && e.touches.length == 2) { e.preventDefault(); const t = two(e.touches);
         if (pinch.mode == "h") zoomAround(pinch.c0, pinch.s0, pinch.c0 * pinch.dx0 / Math.max(t.dx, 12), clamp(t.cx / (L.W - R), 0, 1)); else if (!opts.fit) st.h = clamp(Math.round(pinch.h0 * Math.max(t.dy, 12) / pinch.dy0), 200, 760); sched(); }
-      else if (g && e.touches.length == 1) { const p = pt(e.touches[0]); if (g.kind != "pan" || Math.abs(p.x - g.x0) > 6) e.preventDefault(); move(p); }
+      else if (g && e.touches.length == 1) {
+        const p = pt(e.touches[0]);
+        if (g.kind == "pan") {
+          // Decide ONCE, early in the gesture, whether this is a sideways chart pan or a vertical page scroll.
+          // Earlier this only ever looked at sideways movement, so normal finger wobble while scrolling the
+          // PAGE got mistaken for a chart pan and froze the whole screen in place.
+          if (!g.dir) { const dx = Math.abs(p.x - g.x0), dy = Math.abs(p.y - g.y0); if (dx > 8 || dy > 8) g.dir = dx > dy ? "h" : "v"; }
+          if (g.dir == "h") { e.preventDefault(); move(p); }           // a real chart pan: take over, scroll the candles
+          // g.dir == "v" (or not decided yet): leave the touch alone so the page scrolls normally
+        } else { e.preventDefault(); move(p); }
+      }
     }, {passive: false});
     wrap.addEventListener("touchend", e => {
       if (pinch && e.touches.length < 2) { save(); pinch = null; g = null; return; }
