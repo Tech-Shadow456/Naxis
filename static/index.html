@@ -45,6 +45,11 @@
 <path class="sp-line" d="M26 100 L50 62 L74 86 L100 28" fill="none" stroke="url(#sg1)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><circle class="sp-dot" cx="100" cy="28" r="7" fill="#2ee59d"/></svg>
 <div class="spname">NAXIS</div><div class="sptag">Trade with clarity</div><div class="spbar"><i></i></div></div></div>
 <div id="lock" hidden><div class="lockbox"><img src="/logo.svg" width="64" height="64" alt=""><h2>NAXIS is locked</h2><input id="lockin" type="password" inputmode="numeric" autocomplete="off" placeholder="PIN"><button id="lockbtn">Unlock</button><div class="muted" id="lockmsg"></div></div></div>
+<div id="plock" hidden><div class="lockbox" style="width:min(360px,90vw)"><img src="/logo.svg" width="64" height="64" alt=""><h2>Your free trial has ended</h2>
+  <div class="muted" style="text-align:center">To keep using NAXIS, send this device's ID to get a license key, then paste the key below.</div>
+  <div class="row" style="width:100%"><code id="plockdid" style="flex:1;user-select:all;font-size:13px;word-break:break-all;text-align:center"></code><button class="ghost" id="plockcopy">Copy</button></div>
+  <input id="plockkey" style="width:100%" placeholder="Paste your license key"><button id="plockbtn" style="width:100%">Unlock</button><div class="muted" id="plockmsg"></div>
+</div></div>
 <div id="app">
   <aside>
     <div class="brand"><img class="logo" src="/logo.svg" alt=""> NAXIS</div>

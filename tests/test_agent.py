@@ -20,10 +20,10 @@ def fake_assessment(sym="AAAUSDT", price=100.0, mood="risk-on", flow="ok", trend
             "plan": {"entry": price, "stop": price * 0.98, "t1": price * 1.04, "t2": price * 1.08}}
 
 
-def seed_obs(conn, days=6, coins=12, seed=1, good_win=0.85, bad_win=0.15, extra=None):
+def seed_obs(conn, days=6, coins=12, seed=1, good_win=0.85, bad_win=0.15, extra=None, now=None):
     """One observation per coin per hour over several days. Where flow=ok AND trend=ok the trade really wins; elsewhere it rarely does."""
     rnd = random.Random(seed)
-    now = int(time.time())
+    now = int(now if now is not None else time.time())
     n = days * 24
     for h in range(n):
         for c in range(coins):
@@ -67,7 +67,12 @@ class LearningTests(Base):
         self.assertEqual(agent.mine(self.conn, "a"), [])                                            # honest answer: no edge
 
     def test_too_little_time_or_data_gives_no_rules(self):
-        seed_obs(self.conn, days=2, coins=12)                                                       # 2 days is not enough variety
+        # A fixed anchor, not time.time(): with real wall-clock time, whether a 48-hour window of hourly
+        # observations touches 2 or 3 calendar days depends on what hour it happens to be when the suite runs,
+        # which intermittently let 3 days' worth through and let this find a spurious rule by chance.
+        import datetime
+        fixed_now = int(datetime.datetime(2025, 1, 15, 0, 30, 0, tzinfo=datetime.timezone.utc).timestamp())
+        seed_obs(self.conn, days=2, coins=12, now=fixed_now)                                        # 2 days is not enough variety
         self.assertEqual(agent.mine(self.conn, "a"), [])
 
     def test_a_rule_that_fails_on_newer_data_is_rejected(self):

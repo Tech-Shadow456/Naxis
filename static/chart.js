@@ -164,21 +164,29 @@ const NChart = (() => {
         for (let i = L.end - 1; i >= L.start; i--) if (ind.bb_lo[i] != null) c.lineTo(L.x(i), y(ind.bb_lo[i]));
         c.fillStyle = "rgba(125,139,171,.10)"; c.fill(); polyline(c, ind.bb_up, y, IC.bb, 1); polyline(c, ind.bb_lo, y, IC.bb, 1);
       }
+      let volRealCount = 0, volTotalCount = 0;
       if (st.ind.vol && D.hasVol) {
-        let vmax = 0; for (let i = L.start; i < L.end; i++) vmax = Math.max(vmax, D.v[i]); vmax = vmax || 1; c.globalAlpha = .32;
-        // Real buy/sell split, candle by candle, where NAXIS has watched this coin's trades (5-minute view only).
-        // Otherwise the bar falls back to the classic "green if price closed up" guess every other app shows.
+        let vmax = 0; for (let i = L.start; i < L.end; i++) vmax = Math.max(vmax, D.v[i]); vmax = vmax || 1;
+        // Real buy/sell split, candle by candle, where NAXIS has actually watched this coin's trades (5-minute view only).
+        // Bars with no watched trades yet fall back to the classic "green if price closed up" guess, drawn dimmer
+        // so it's obvious at a glance which bars are real and which are the fallback guess.
         const bySplit = (D.sec == 300 && FL && FL.candle_delta) ? new Map(FL.candle_delta.map(d => [d[0], d])) : null;
         for (let i = L.start; i < L.end; i++) {
+          volTotalCount++;
           const x0 = L.x(i) - L.w * .35, bw = Math.max(1, L.w * .7);
           const row = bySplit && bySplit.get(D.t[i]);
+          const bh = D.v[i] / vmax * ph * .30;                                    // taller bars: a split needs headroom to actually show
           if (row && (row[2] + row[3]) > 0) {
-            const buy = row[2], sell = row[3], tot = buy + sell, bh = D.v[i] / vmax * ph * .18;
+            volRealCount++;
+            const buy = row[2], sell = row[3], tot = buy + sell;
             const buyH = bh * buy / tot, sellH = bh - buyH;
+            c.globalAlpha = .85;
             c.fillStyle = TH.up; c.fillRect(x0, ph - buyH, bw, buyH);
             c.fillStyle = TH.dn; c.fillRect(x0, ph - bh, bw, sellH);
+            if (buyH > 2 && sellH > 2) { c.clearRect(x0, ph - buyH - 1, bw, 1); }     // a thin seam so the two colors read as two blocks, not one
           } else {
-            const bh = D.v[i] / vmax * ph * .18; c.fillStyle = D.c[i] >= D.o[i] ? TH.up : TH.dn; c.fillRect(x0, ph - bh, bw, bh);
+            c.globalAlpha = .22;                                                   // dimmer: this bar is the fallback guess, not real trade data
+            c.fillStyle = D.c[i] >= D.o[i] ? TH.up : TH.dn; c.fillRect(x0, ph - bh, bw, bh);
           }
         }
         c.globalAlpha = 1;
@@ -196,9 +204,13 @@ const NChart = (() => {
         }
       }
       const items = [];
-      if (st.ind.vol && D.hasVol) items.push(D.sec == 300 && FL && FL.candle_delta && FL.candle_delta.length ?
-        ["Volume: green = real buying, red = real selling (watched trades)", TH.txt] :
-        ["Volume (open the Order flow tab on this coin to split it into real buy vs sell)", TH.txt]);
+      if (st.ind.vol && D.hasVol) items.push(D.sec != 300 ?
+        ["Volume (switch to the 5m view to see real buy vs sell split)", TH.txt] :
+        volRealCount == 0 ?
+        ["Volume (dim = not watched yet; open Order flow, or wait \u2014 NAXIS rotates through coins automatically)", TH.txt] :
+        volRealCount < volTotalCount ?
+        [`Volume: ${volRealCount} of ${volTotalCount} candles are real buy/sell (bright); the dim ones are the old guess, from before NAXIS was watching`, TH.txt] :
+        ["Volume: green = real buying, red = real selling, every candle on screen", TH.txt]);
       if (st.ind.ema) { polyline(c, ind.ema9, y, IC.ema9); polyline(c, ind.ema21, y, IC.ema21); polyline(c, ind.ema50, y, IC.ema50);
         items.push(["EMA9 " + fmt(ind.ema9[i0]), IC.ema9], ["21 " + fmt(ind.ema21[i0]), IC.ema21], ["50 " + fmt(ind.ema50[i0]), IC.ema50]); }
       if (st.ind.vwap) { if (D.hasVol && D.sec < 86400) { polyline(c, ind.vwap, y, IC.vwap, 1.6); items.push(["VWAP " + fmt(ind.vwap[i0]), IC.vwap]); } else items.push(["VWAP needs volume and an intraday time frame", TH.txt]); }
@@ -402,7 +414,9 @@ const NChart = (() => {
           // Decide ONCE, early in the gesture, whether this is a sideways chart pan or a vertical page scroll.
           // Earlier this only ever looked at sideways movement, so normal finger wobble while scrolling the
           // PAGE got mistaken for a chart pan and froze the whole screen in place.
-          if (!g.dir) { const dx = Math.abs(p.x - g.x0), dy = Math.abs(p.y - g.y0); if (dx > 8 || dy > 8) g.dir = dx > dy ? "h" : "v"; }
+          // Biased toward "this is a page scroll": real fingers wobble sideways a little even on a straight-down
+          // swipe, so a chart pan only wins when it is CLEARLY more sideways than up-down, not just barely more.
+          if (!g.dir) { const dx = Math.abs(p.x - g.x0), dy = Math.abs(p.y - g.y0); if (dx > 10 || dy > 10) g.dir = dx > dy * 1.6 ? "h" : "v"; }
           if (g.dir == "h") { e.preventDefault(); move(p); }           // a real chart pan: take over, scroll the candles
           // g.dir == "v" (or not decided yet): leave the touch alone so the page scrolls normally
         } else { e.preventDefault(); move(p); }

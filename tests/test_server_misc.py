@@ -314,3 +314,39 @@ class TestMisc(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSafe500(TestServer):
+    def test_an_unexpected_server_error_never_leaks_the_raw_exception(self):
+        orig = server.GET["/api/health"]
+        server.GET["/api/health"] = lambda conn, qs, app: 1 / 0          # force a genuine, unexpected crash
+        try:
+            status, body = self.req("/api/health")
+        finally:
+            server.GET["/api/health"] = orig
+        self.assertEqual(status, 500)
+        self.assertNotIn("division", body["error"])
+        self.assertNotIn("/api/health", body["error"])                  # no path/internals leaked to the client
+        self.assertIn("id ", body["error"])
+        row = self.conn.execute("SELECT detail FROM data_issues WHERE source='server' ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertIsNotNone(row)
+        self.assertIn("division by zero", row["detail"])                # the real detail IS kept, just server-side only
+
+
+class TestTelegramTokenEncrypted(TestServer):
+    def test_telegram_token_is_never_stored_in_plain_text(self):
+        from app import db, secrets_store
+        status, out = self.req("/api/prefs", {"tg_token": "123456:ABC-secret-bot-token", "tg_chat": "999"}, {"X-NAXIS": "1"})
+        self.assertEqual(status, 200)
+        stored = db.get_setting(self.conn, "tg_token", "")
+        self.assertNotIn("ABC-secret-bot-token", stored)
+        self.assertTrue(stored.startswith(secrets_store.PREFIX))
+        self.assertTrue(out["tg_has_token"])
+        self.assertNotIn("tg_token", out)                                      # never sent back to the browser either
+
+    def test_a_token_saved_before_encryption_existed_still_works(self):
+        from app import db, telegram
+        db.set_setting(self.conn, "tg_token", "legacy-plaintext-token")        # simulates an older install's data
+        db.set_setting(self.conn, "tg_chat", "999")
+        self.assertTrue(telegram.configured(self.conn))
+        self.assertEqual(telegram._token(self.conn), "legacy-plaintext-token")

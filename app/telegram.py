@@ -4,17 +4,21 @@ import json
 import urllib.parse
 import urllib.request
 
-from . import db
+from . import db, secrets_store
 
 DEFAULT_KINDS = "alarm,guard,summary,sweep,largetrade,wall,scanner,trader_buy,trader_sell,trader_status"
 
 
+def _token(conn):
+    return secrets_store.decrypt(db.get_setting(conn, "tg_token", ""))
+
+
 def configured(conn):
-    return bool(db.get_setting(conn, "tg_token", "") and db.get_setting(conn, "tg_chat", ""))
+    return bool(_token(conn) and db.get_setting(conn, "tg_chat", ""))
 
 
 def send(conn, text, post=None):
-    token, chat = db.get_setting(conn, "tg_token", ""), db.get_setting(conn, "tg_chat", "")
+    token, chat = _token(conn), db.get_setting(conn, "tg_chat", "")
     data = urllib.parse.urlencode({"chat_id": chat, "text": text[:3500]}).encode()
     req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=data)
     if post:

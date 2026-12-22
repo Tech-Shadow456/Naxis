@@ -317,6 +317,8 @@ async function pageCoin(sym) {
       `<div class="muted">A probability, not a promise. A +4% target needs about a 2.2% rise just to break even after fees and TDS.</div>` : `<div class="note">${d.live_chart ? "No prediction for coins that only have a live-price chart." : "No approved prediction model yet. Open the Learning page to train and approve one."}</div>`}
       ${lastModel ? `<div style="margin-top:8px"><b>Why:</b><ul>${lastModel.reasons.split(" | ").map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>` : ""}
       ${s ? `<div class="muted">Score ${Math.round(s.score)}/100 · RSI ${Math.round(s.rsi)} · volume ${num(s.vol_ratio, 1)}x · buyers ${s.ob_ratio == null ? "–" : Math.round(s.ob_ratio * 100) + "%"} of order book</div>` : ""}</div>
+      <div class="card" style="margin-top:14px"><h2>Second opinion (Gemini)</h2><div class="muted" style="margin-bottom:8px">Asks your own Gemini key what it makes of this coin's real numbers. Scored against the baseline on its own, separately from the prediction above &mdash; set up in Settings.</div>
+      <button class="ghost" id="gemask">Ask Gemini about ${sym}</button><div id="gemres" style="margin-top:8px"></div></div>
       <div class="card" style="margin-top:14px"><h2>How much should I buy?</h2><div class="muted" style="margin-bottom:8px">Enter your budget and how much of it you accept losing if the stop is hit. NAXIS counts the fees.</div>
       <div class="row"><input id="sb" inputmode="decimal" placeholder="Budget (${unit})" size="10"><input id="sr" inputmode="decimal" placeholder="Risk %" size="6"></div>
       <div class="row" style="margin-top:8px"><input id="se" inputmode="decimal" placeholder="Entry price" size="10"><input id="ss" inputmode="decimal" placeholder="Stop price" size="10"></div>
@@ -330,6 +332,16 @@ async function pageCoin(sym) {
     if (sideHtml !== lastSide) { lastSide = sideHtml; $("#side").innerHTML = sideHtml; keep.forEach(([i, v]) => { if (v != null && $("#" + i)) $("#" + i).value = v; }); wireCalc(price); }
     if (!prefilled && price) { prefilled = true; $("#pp").value = price; $("#se").value = price; $("#ss").value = Number((price * 0.98).toPrecision(6)); try { const bd = JSON.parse(localStorage.getItem("naxis_budget") || "{}"); $("#sb").value = bd.b || ""; $("#sr").value = bd.r || 1; } catch (e) { $("#sr").value = 1; } calc(); }
     $("#pa").onclick = async () => { try { await api("/api/positions/add", {symbol: sym, price: $("#pp").value, qty: $("#pq").value, stop: $("#ps").value, target: $("#pt").value}); toast("Position added", "The guard is watching " + sym + " every 5 seconds."); draw(); } catch (e) { toast("Could not add", e.message); } };
+    if ($("#gemask")) $("#gemask").onclick = async () => {
+      const btn = $("#gemask"), out = $("#gemres");
+      btn.disabled = true; btn.textContent = "Asking Gemini\u2026"; out.innerHTML = "";
+      try {
+        const r = await api("/api/gemini/opinion", {symbol: sym});
+        const chip = r.opinion == "UP" ? "go" : r.opinion == "DOWN" ? "avoid" : "caution";
+        out.innerHTML = `<span class="lchip ${chip}">${r.opinion}</span> <span>${esc(r.text)}</span>`;
+      } catch (e) { out.innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
+      finally { btn.disabled = false; btn.textContent = "Ask Gemini about " + sym; }
+    };
   }
   await draw(); setTimer(draw, 5000);
 }
@@ -641,7 +653,7 @@ async function pageSettings() {
     if ($("#pnoff")) $("#pnoff").onclick = () => { try { localStorage.removeItem("naxis_pin"); } catch (e) { /* blocked */ } toast("PIN removed", ""); };
   })();
   async function draw() {
-    const [h, s, lic] = await Promise.all([api("/api/health"), api("/api/settings"), api("/api/license")]);
+    const [h, s, lic, gem] = await Promise.all([api("/api/health"), api("/api/settings"), api("/api/license"), api("/api/gemini")]);
     const jobs = Object.entries(h.jobs).map(([k, v]) => `<tr><td>${k}</td><td class="${v.ok ? "up" : "down"}">${v.ok ? "ok" : "failing"}</td><td>${ago(v.ts)}</td><td class="muted">${esc(v.error || "")}</td></tr>`).join("") || "<tr><td colspan=4 class='muted'>Monitor not running (started with --no-monitor).</td></tr>";
     $("#sg").innerHTML = `<div class="card"><h2>Background jobs</h2><table><tbody>${jobs}</tbody></table></div>
     <div class="card"><h2>Data health</h2><div>Market data age: <b class="${h.data_age_sec != null && h.data_age_sec < 60 ? "up" : "down"}">${h.data_age_sec == null ? "no data" : h.data_age_sec + "s"}</b></div><div>Invalid rows rejected: ${h.rejected_rows}</div><div>Database: ${h.db_mb} MB · NAXIS memory: ${h.memory_mb} MB</div><div>Active model: ${h.active_model || "none"} · alert level ${h.alert_p_up == null ? "none" : h.alert_p_up}</div><h2 style="margin-top:12px">Recent problems</h2>${h.issues.map(i => `<div class="muted">${ago(i.ts)} ${esc(i.source)}: ${esc(i.detail)}</div>`).join("") || "<div class='muted'>None</div>"}</div>
@@ -652,11 +664,21 @@ async function pageSettings() {
       <div class="row"><code id="licdid" style="user-select:all;font-size:13px">${esc(lic.device_id)}</code><button class="ghost" id="liccopy">Copy</button></div>
       <div style="margin-top:10px">${lic.licensed ? '<span class="lchip go">Pro: licensed on this device</span>' : lic.trial_seconds_left > 0 ? `<span class="lchip caution">Free trial: ${Math.floor(lic.trial_seconds_left / 3600)}h ${Math.floor((lic.trial_seconds_left % 3600) / 60)}m left</span>` : '<span class="lchip avoid">Trial ended \u2014 paste a license key below</span>'}</div>
       ${lic.licensed ? '<div class="row" style="margin-top:10px"><button class="ghost" id="licoff">Remove license from this device</button></div>' : `<div class="row" style="margin-top:10px"><input id="lickey" style="flex:1" placeholder="Paste your license key"><button id="licon">Unlock</button></div>`}
+    </div>
+    <div class="card"><h2>Gemini second opinion</h2>
+      <div class="muted" style="margin-bottom:8px">Optional. Bring your own free API key from aistudio.google.com &mdash; NAXIS never pays for or ships one, and every opinion it gives is scored against the baseline, same as everything else, on each coin's Analysis tab.</div>
+      <div style="margin-bottom:8px">${gem.has_key ? '<span class="lchip go">Key saved</span>' : '<span class="lchip avoid">No key yet</span>'} <span class="muted">model: ${esc(gem.model)}</span></div>
+      <div class="row"><input id="gemkey" style="flex:1" type="password" placeholder="${gem.has_key ? "Paste a new key to replace it" : "Paste your Gemini API key"}"><button class="ghost" id="gemsave">Save</button></div>
+      <div class="row" style="margin-top:8px"><input id="gemmodel" style="flex:1" placeholder="Model name" value="${esc(gem.model)}"></div>
     </div>`;
     $("#bk").onclick = async () => { const r = await api("/api/backup", {}); toast("Backup saved", r.file); draw(); };
     $("#liccopy").onclick = () => { navigator.clipboard?.writeText(lic.device_id); toast("Copied", "Device ID copied."); };
     if ($("#licon")) $("#licon").onclick = async () => { try { await api("/api/license/activate", {key: $("#lickey").value}); toast("Unlocked", "License activated on this device."); draw(); } catch (e) { toast("Could not activate", e.message); } };
     if ($("#licoff")) $("#licoff").onclick = async () => { await api("/api/license/deactivate", {}); toast("Removed", "License removed from this device."); draw(); };
+    $("#gemsave").onclick = async () => {
+      try { await api("/api/gemini/key", {key: $("#gemkey").value, model: $("#gemmodel").value}); toast("Saved", "Gemini settings updated."); draw(); }
+      catch (e) { toast("Could not save", e.message); }
+    };
   }
   await draw(); setTimer(draw, 10000);
 }
@@ -745,6 +767,21 @@ async function setPin(v) { try { localStorage.setItem("naxis_pin", await pinHash
 function lockNow() { if (!hasPin()) return; $("#lock").hidden = false; $("#lockin").value = ""; $("#lockmsg").textContent = ""; setTimeout(() => $("#lockin").focus(), 50); }
 async function tryUnlock() { const h = await pinHash($("#lockin").value.trim()); let ok = false; try { ok = h === localStorage.getItem("naxis_pin"); } catch (e) { /* blocked */ } if (ok) { $("#lock").hidden = true; } else { $("#lockmsg").textContent = "Wrong PIN"; $("#lockin").value = ""; $("#lock .lockbox").classList.add("shake"); setTimeout(() => $("#lock .lockbox").classList.remove("shake"), 400); } }
 let hiddenAt = 0; document.addEventListener("visibilitychange", () => { if (document.hidden) hiddenAt = Date.now(); else if (hiddenAt && Date.now() - hiddenAt > 120000) lockNow(); });
+// ------------------------------------------------------------------ license: trial ended -> full-screen lock until a key is entered
+async function checkLicense() {
+  try {
+    const lic = await api("/api/license");
+    $("#plock").hidden = !!lic.pro;
+    if (!lic.pro) $("#plockdid").textContent = lic.device_id;
+  } catch (e) { /* if NAXIS itself is unreachable, poll() already shows that; don't also paywall-lock on a network hiccup */ }
+}
+$("#plockcopy").onclick = () => { navigator.clipboard?.writeText($("#plockdid").textContent); toast("Copied", "Device ID copied."); };
+async function tryUnlockLicense() {
+  $("#plockmsg").textContent = "Checking\u2026";
+  try { await api("/api/license/activate", {key: $("#plockkey").value}); $("#plock").hidden = true; toast("Unlocked", "Thanks \u2014 NAXIS is licensed on this device."); }
+  catch (e) { $("#plockmsg").textContent = e.message; $("#plock .lockbox").classList.add("shake"); setTimeout(() => $("#plock .lockbox").classList.remove("shake"), 400); }
+}
+$("#plockbtn").onclick = tryUnlockLicense; $("#plockkey").onkeydown = e => { if (e.key == "Enter") tryUnlockLicense(); };
 // ------------------------------------------------------------------ ticker tape
 async function loadTape() { try { const h = await api("/api/home"), items = h.gainers.slice(0, 6).concat(h.losers.slice(0, 6)); if (!items.length) return; const one = items.map(r => `<span class="tp"><b>${esc(r.symbol.replace(/(USDT|INR)$/, ""))}</b> ${pxs(r.symbol, r.price)} <i class="${cls(r.change_24h)}">${pct(r.change_24h, 1)}</i></span>`).join("");
   $("#tapein").innerHTML = `<span class="tp mood ${h.mood.regime}">${esc(h.mood.regime.toUpperCase())}</span>` + one + one; $("#tape").hidden = false; } catch (e) { /* tape is decoration */ } }
@@ -806,4 +843,5 @@ $("#cur").onclick = toggleCurrency; $("#theme").onclick = toggleTheme; $("#mthem
 $("#bm").onclick = () => { $("#more").hidden = false; }; $("#mclose").onclick = () => { $("#more").hidden = true; };
 $("#more").onclick = e => { if (e.target.id == "more" || e.target.closest("a")) $("#more").hidden = true; };
 renderToggles(); loadRate(); setInterval(loadRate, 60000);
+checkLicense(); setInterval(checkLicense, 60000);
 route(); poll(); setInterval(poll, 5000);
