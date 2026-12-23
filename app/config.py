@@ -68,20 +68,16 @@ MOMENTUM_DEFAULTS = {
 MOMENTUM_COIN_GAP_SEC = 300  # used only when the cooldown above is on: gap between two alerts for the same coin
 MOMENTUM_LOOKBACK_SEC = 20 * 60
 
-# Monitoring tiers. The "big" tier gets full candles, order book and predictions every TIER2_SEC seconds.
-# EVERY OTHER COIN liquid enough to actually trade (passing the small-coin filters below) is covered too, in
-# rotation, SMALL_PER_CYCLE of them each time tier2 runs -- there is no longer a hard cap on how many thin-market
-# coins get scanned, only on how many are touched per cycle, so the PC and the exchange's rate limits stay safe.
-# A bigger pool just means a longer wait before a given coin's turn comes back around.
-TOP_N = int(os.environ.get("NAXIS_TOP_N", "50"))
+# Monitoring tiers (kept gentle for a 4 GB PC)
+TOP_N = 30
 MIN_VOLUME_USDT = 200000.0
 MAX_SPREAD = 0.004
 DEFAULT_INR_RATE = 85.0
-# Small coins (thin markets): every one of them gets scanned eventually, a batch at a time, so the PC and the
-# exchange's public API never get hit all at once.
+# Small coins (thin markets): scanned in rotation so the PC and phone stay light
 SMALL_MIN_VOLUME_USDT = 20000.0
 SMALL_MAX_SPREAD = 0.025
-SMALL_PER_CYCLE = int(os.environ.get("NAXIS_SMALL_PER_CYCLE", "20"))
+SMALL_N = int(os.environ.get("NAXIS_SMALL_N", "40"))
+SMALL_PER_CYCLE = 10
 PRICE_MATCH_TOL = 0.15      # a candle feed whose price is >15% away from CoinDCX is probably a different coin with the same name
 TICKER_SEC_IDLE = 15
 TICKER_SEC_POSITIONS = 5
@@ -93,9 +89,6 @@ SNAPSHOT_EVERY_SEC = 300
 
 # Optional local language model (Ollama). Never downloaded automatically.
 BRAIN_URL = os.environ.get("NAXIS_BRAIN_URL", "http://127.0.0.1:11434")
-# Gemini (free tier): a second opinion, scored like everything else. The person brings their own key; NAXIS
-# never pays for or ships one. If Google renames/retires this model, change it here or in Settings -- no code change needed.
-GEMINI_MODEL = os.environ.get("NAXIS_GEMINI_MODEL", "gemini-2.0-flash")
 BRAIN_MODEL = os.environ.get("NAXIS_BRAIN_MODEL", "qwen2.5:0.5b")
 
 NEWS_FEEDS = [

@@ -15,7 +15,7 @@ import math
 import time
 from datetime import datetime
 
-from . import config, context, currency, db, indicators as ind, market, risk, setup, zones
+from . import config, context, currency, db, market, risk, setup
 from .tax import IST
 
 CONFIGS = {"a": {"up": 0.04, "down": 0.02, "horizon": 3600, "label": "+4% / -2% within 1 hour"},
@@ -73,151 +73,6 @@ def exit_net(entry, price):
 
 def rate_of(conn, symbol):
     return 1.0 if symbol.endswith("INR") else market.inr_rate(conn)
-
-
-# ---------------------------------------------------------------- bootstrap from saved history
-# Waiting for the live 10-minute observer to build up 300+ judged cases, on its own, takes weeks.
-# But NAXIS usually already has 14-30 days of REAL candles on disk from the backfill. This replays that
-# saved history as if the observer had been running the whole time, so mining can start in minutes, not months.
-# It only reconstructs what candles alone can tell you: trend, the 1-hour trend, momentum, volume, RSI and an
-# approximate market mood. The live order book, real trade flow and liquidity-zone checks are left OUT, not
-# guessed, because NAXIS never recorded them in the past: a rule can only lean on those once it is trading live.
-BOOTSTRAP_DAYS = 14
-BOOTSTRAP_STRIDE = max(1, OBS_EVERY // config.CANDLE_SEC)
-
-
-def _ema_inc(prev, price, n):
-    if prev is None:
-        return price
-    k = 2 / (n + 1)
-    return prev + k * (price - prev)
-
-
-def _mood_regime(b1, b4):
-    if b1 is None:
-        return "unknown"
-    if b1 <= -1.5 or (b4 is not None and b4 <= -3):
-        return "risk-off"
-    if b1 >= 1.0:
-        return "risk-on"
-    if abs(b1) < 0.4 and (b4 is None or abs(b4) < 1.2):
-        return "quiet"
-    return "mixed"
-
-
-def _btc_mood_by_ts(conn, cutoff_ts):
-    """Mood needs BTC's own recent history, computed once and looked up by timestamp for every other coin."""
-    a = market.load_arrays(conn, "BTCUSDT", limit=200000)
-    c, ts = a["c"], a["ts"]
-    out = {}
-    for i in range(len(c)):
-        if ts[i] < cutoff_ts:
-            continue
-        b1 = (c[i] / c[i - 12] - 1) * 100 if i >= 12 and c[i - 12] else None
-        b4 = (c[i] / c[i - 48] - 1) * 100 if i >= 48 and c[i - 48] else None
-        out[ts[i]] = _mood_regime(b1, b4)
-    return out
-
-
-def _bootstrap_symbol(conn, symbol, cutoff_ts, mood_by_ts):
-    a = market.load_arrays(conn, symbol, limit=200000)
-    c, h, l, v, ts = a["c"], a["h"], a["l"], a["v"], a["ts"]
-    n = len(c)
-    out = []
-    ema9 = ema21 = ema9h = ema21h = None
-    avg_gain = avg_loss = None
-    last_hour_bucket, last_hour_close, vol_hist = None, None, []
-    for i in range(n):
-        prev_close = c[i - 1] if i else c[i]
-        ema9 = _ema_inc(ema9, c[i], 9)
-        diff = c[i] - prev_close
-        gain, loss = max(diff, 0.0), max(-diff, 0.0)
-        if avg_gain is None:
-            avg_gain, avg_loss = gain, loss
-        else:
-            avg_gain, avg_loss = (avg_gain * 13 + gain) / 14, (avg_loss * 13 + loss) / 14
-        rsi = 100.0 if avg_loss == 0 and avg_gain > 0 else None if avg_gain == 0 and avg_loss == 0 else 100 - 100 / (1 + avg_gain / avg_loss) if avg_loss else None
-        bucket = ts[i] // 3600
-        if last_hour_bucket is not None and bucket != last_hour_bucket:
-            ema9h = _ema_inc(ema9h, last_hour_close, 9)
-            ema21h = _ema_inc(ema21h, last_hour_close, 21)
-        last_hour_bucket, last_hour_close = bucket, c[i]
-        vol_hist.append(v[i])
-        if len(vol_hist) > 20:
-            vol_hist.pop(0)
-        if ts[i] < cutoff_ts or i % BOOTSTRAP_STRIDE or i < 21:
-            continue
-        checks = [{"key": "trend", "state": "ok" if c[i] > ema9 * 1.0005 else "bad" if c[i] < ema9 * 0.9995 else "warn"}]
-        if ema9h is not None:
-            up = c[i] > ema9h and (ema21h is None or ema9h >= ema21h * 0.998)
-            checks.append({"key": "htf", "state": "ok" if up else "bad"})
-        g5 = (c[i] / c[i - 1] - 1) * 100 if c[i - 1] else None
-        g15 = (c[i] / c[i - 3] - 1) * 100 if i >= 3 and c[i - 3] else None
-        if g15 is not None and g15 >= 8:
-            checks.append({"key": "momentum", "state": "warn"})
-        elif g5 is not None and 0.3 <= g5 <= 4:
-            checks.append({"key": "momentum", "state": "ok"})
-        elif g5 is not None and g5 < 0:
-            checks.append({"key": "momentum", "state": "bad"})
-        else:
-            checks.append({"key": "momentum", "state": "warn"})
-        avgv = sum(vol_hist) / len(vol_hist) if vol_hist else 0
-        vr = v[i] / avgv if avgv else None
-        checks.append({"key": "volume", "state": "ok" if (vr or 0) >= 1.5 else "warn"})
-        checks.append({"key": "rsi", "state": "warn" if rsi is None or rsi > 75 else "ok"})
-        mood_regime = mood_by_ts.get(ts[i], "unknown")
-        checks.append({"key": "mood", "state": {"risk-on": "ok", "risk-off": "bad"}.get(mood_regime, "warn")})
-        rows14 = [(0, 0, h[j], l[j], c[j], 0) for j in range(max(0, i - 14), i + 1)]
-        atr_abs = zones.atr(rows14) or c[i] * 0.004
-        asn = {"ok": True, "symbol": symbol, "price": c[i], "checks": checks, "mood": {"regime": mood_regime},
-               "spread": None, "atr_pct": atr_abs / c[i] * 100 if c[i] else 0.0, "light": "go"}
-        feats = json.dumps(tokens(asn, ts[i]))
-        row = {"ts": ts[i], "symbol": symbol, "price": c[i]}
-        for k, cfg in CONFIGS.items():
-            horizon_candles = cfg["horizon"] // config.CANDLE_SEC
-            up_p, dn_p = c[i] * (1 + cfg["up"]), c[i] * (1 - cfg["down"])
-            out_k = net_k = None
-            for j in range(i + 1, min(n, i + 1 + horizon_candles)):
-                if l[j] <= dn_p:
-                    out_k, net_k = "DOWN", cfg_net(k, "down")
-                    break
-                if h[j] >= up_p:
-                    out_k, net_k = "UP", cfg_net(k, "up")
-                    break
-            else:
-                j = min(n - 1, i + horizon_candles)
-                if j > i and ts[j] - ts[i] >= cfg["horizon"] - config.CANDLE_SEC:
-                    out_k, net_k = "EXPIRED", exit_net(c[i], c[j])
-            row[k + "_out"], row[k + "_net"] = out_k, net_k
-        row["feats"] = feats
-        if row["a_out"] or row["b_out"]:            # only keep rows we could actually judge
-            out.append(row)
-    return out
-
-
-def bootstrap(conn, now=None, force=False):
-    """Replays saved candle history into agent_obs so mining has real, judged data from day one instead of
-    waiting weeks for it to accumulate live. Runs once (or when --force is asked for); safe to re-run, it is additive."""
-    now = int(now or time.time())
-    if not force and db.get_setting(conn, "agent_bootstrapped", "0") == "1":
-        return {"done": 0, "reason": "already bootstrapped"}
-    cutoff_ts = now - BOOTSTRAP_DAYS * 86400
-    syms = [r[0] for r in conn.execute("SELECT symbol FROM candles WHERE interval='5m' AND symbol LIKE '%USDT' GROUP BY symbol HAVING COUNT(*)>=?", (50,)).fetchall()]
-    if "BTCUSDT" not in syms and conn.execute("SELECT 1 FROM candles WHERE symbol='BTCUSDT' LIMIT 1").fetchone():
-        syms.append("BTCUSDT")
-    if not syms:
-        return {"done": 0, "reason": "no saved candles yet \u2014 run a backfill first"}
-    mood_by_ts = _btc_mood_by_ts(conn, cutoff_ts)
-    inserted = 0
-    for s in syms:
-        rows = _bootstrap_symbol(conn, s, cutoff_ts, mood_by_ts)
-        for r in rows:
-            conn.execute("INSERT INTO agent_obs(ts,symbol,price,feats,a_out,a_net,b_out,b_net) VALUES(?,?,?,?,?,?,?,?)",
-                         (r["ts"], r["symbol"], r["price"], r["feats"], r["a_out"], r["a_net"], r["b_out"], r["b_net"]))
-            inserted += 1
-    db.set_setting(conn, "agent_bootstrapped", "1")
-    conn.commit()
-    return {"done": inserted, "coins": len(syms)}
 
 
 # ---------------------------------------------------------------- observing
@@ -493,10 +348,10 @@ def open_trade(conn, symbol, a, rule, now):
         uq = user_size(conn, symbol, entry, stop, st)
         pt = lambda v: currency.price_text(conn, symbol, v)
         size = (f"With your budget and risk limit buy about {uq:.6g} (around {pt(uq * entry)}). " if uq else "Set your budget in Trader settings to get a size. ")
-        txt = (f"Setup spotted on {symbol} near {pt(entry)}. {size}Stop level {pt(stop)} (-{c['down'] * 100:.0f}%), target level {pt(target)} (+{c['up'] * 100:.0f}%), give it up to {c['horizon'] // 3600} hour(s). "
+        txt = (f"BUY {symbol} near {pt(entry)}. {size}Stop {pt(stop)} (-{c['down'] * 100:.0f}%), target {pt(target)} (+{c['up'] * 100:.0f}%), give it up to {c['horizon'] // 3600} hour(s). "
                f"Why: {why}. Fees included. You decide: NAXIS never places orders.")
         sid = add_signal(conn, "BUY", symbol, txt, entry, uq, stop, target, tid, now)
-        db.add_alert(conn, "high", "trader_buy", symbol, f"🤖 Setup spotted: {symbol}", txt, ref=f"agent:buy:{tid}")
+        db.add_alert(conn, "high", "trader_buy", symbol, f"🤖 NAXIS Trader says BUY {symbol}", txt, ref=f"agent:buy:{tid}")
         conn.execute("UPDATE agent_trades SET signalled=1 WHERE id=?", (tid,))
         conn.commit()
     return tid
@@ -527,9 +382,9 @@ def check_trades(conn, prices, now=None):
         if t["signalled"]:
             pt = lambda v: currency.price_text(conn, t["symbol"], v)
             word = {"target": "target reached", "stop": "stop hit", "time": "time is up"}[reason]
-            txt = f"Exit zone reached on {t['symbol']} ({word}) near {pt(exit_p)}. Result about {net * 100:+.2f}% after fees. If you followed the setup, this is where it closes."
+            txt = f"SELL {t['symbol']} now ({word}) near {pt(exit_p)}. Result about {net * 100:+.2f}% after fees. If you followed the BUY, close it."
             add_signal(conn, "SELL", t["symbol"], txt, exit_p, None, None, None, t["id"], now)
-            db.add_alert(conn, "high", "trader_sell", t["symbol"], f"🤖 Exit zone reached: {t['symbol']}", txt, ref=f"agent:sell:{t['id']}")
+            db.add_alert(conn, "high", "trader_sell", t["symbol"], f"🤖 NAXIS Trader says SELL {t['symbol']}", txt, ref=f"agent:sell:{t['id']}")
     if closed:
         conn.commit()
         review(conn, now)
@@ -653,7 +508,7 @@ def approve(conn):
     db.set_setting(conn, "agent_approved", 1)
     db.set_setting(conn, "agent_paused", 0)
     db.set_setting(conn, "agent_approved_ts", int(time.time()))
-    add_signal(conn, "INFO", "", "You approved NAXIS Trader. From now on it sends setup and exit awareness alerts. You decide and act by hand.")
+    add_signal(conn, "INFO", "", "You approved NAXIS Trader. From now on it sends BUY and SELL signals. You follow them by hand.")
 
 
 def revoke(conn):

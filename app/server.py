@@ -5,10 +5,9 @@ import os
 import threading
 import time
 import urllib.parse
-import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import agent, alarms, notif, autopaper, backtest, calib, context, events, journal, license, risk, scan, secrets_store, setup, summary as summary_mod, telegram, tradebook, walls, zones, tax, assistant, backup, brain, config, currency, db, evaluator, gemini, learning, market, momentum, news, orderbook, paper, scanner
+from . import agent, alarms, notif, autopaper, backtest, calib, context, events, journal, risk, scan, setup, summary as summary_mod, telegram, tradebook, walls, zones, tax, assistant, backup, brain, config, currency, db, evaluator, learning, market, momentum, news, orderbook, paper, scanner
 from .indicators import rsi as rsi_fn, sma, ema_series, vwap_series, atr_series, macd_series, boll_series
 
 
@@ -286,7 +285,7 @@ def post_prefs(conn, body, app):
             raise ValueError(f"{k} must look like 22:30")
         if k == "tg_token" and not v:
             continue                                                       # an empty token box means: keep the saved one
-        db.set_setting(conn, k, secrets_store.encrypt(v[:200]) if k == "tg_token" else v[:200])
+        db.set_setting(conn, k, v[:200])
     return api_prefs(conn, {}, app)
 
 
@@ -398,14 +397,6 @@ def api_dom(conn, qs, app):
 
 def api_rate(conn, qs, app):
     return {"rate": currency.rate(conn), "mode": currency.mode(conn), "buy_cost": config.BUY_COST, "sell_cost": config.SELL_COST, "source": "USDT/INR price from CoinDCX market data"}
-
-
-def post_license_activate(conn, body, app):
-    return license.activate(conn, str(body.get("key", "")))
-
-
-def post_license_deactivate(conn, body, app):
-    return license.deactivate(conn)
 
 
 def post_currency(conn, body, app):
@@ -551,18 +542,6 @@ def api_settings(conn, qs, app):
             "brain": brain.status()}
 
 
-def api_license(conn, qs, app):
-    return license.status(conn)
-
-
-def post_license_heartbeat(conn, body, app):
-    return license.heartbeat(conn)
-
-
-def api_gemini(conn, qs, app):
-    return {"has_key": gemini.has_key(conn), "model": gemini.model_name(conn)}
-
-
 def api_momentum(conn, qs, app):
     rows = [dict(r) for r in conn.execute(
         "SELECT id,ts,symbol,rule,gain,entry_price,status,outcome,risky,risk_note FROM momentum_signals ORDER BY id DESC LIMIT 60")]
@@ -600,8 +579,7 @@ GET = {"/api/health": api_health, "/api/market": api_market, "/api/coin": api_co
        "/api/chat": api_chat, "/api/home": api_home, "/api/momentum": api_momentum, "/api/orderbook": api_orderbook, "/api/chart": api_chart, "/api/rate": api_rate, "/api/alarms": api_alarms, "/api/tax": api_tax,
        "/api/zones": api_zones, "/api/flow": api_flow, "/api/setup": api_setup, "/api/setups": api_setups, "/api/context": api_context, "/api/guard": api_guard,
        "/api/journal": api_journal, "/api/calibration": api_calibration, "/api/scan": api_scan, "/api/filters": api_filters, "/api/backtest": api_backtest,
-       "/api/auto": api_auto, "/api/events": api_events, "/api/prefs": api_prefs, "/api/compare": api_compare, "/api/agent": api_agent, "/api/notif": api_notif, "/api/dom": api_dom,
-       "/api/license": api_license, "/api/gemini": api_gemini}
+       "/api/auto": api_auto, "/api/events": api_events, "/api/prefs": api_prefs, "/api/compare": api_compare, "/api/agent": api_agent, "/api/notif": api_notif, "/api/dom": api_dom}
 
 
 # ---------------------------------------------------------------- POST handlers
@@ -697,14 +675,14 @@ def post_backfill(conn, body, app):
         raise ValueError("NAXIS needs its live connection running to download history.")
     if getattr(app, "backfill", {}).get("running"):
         return {"started": False, "reason": "The history download is already running."}
-    n = max(5, min(400, int(body.get("n", config.TOP_N))))
+    n = max(5, min(100, int(body.get("n", 30))))
     app.backfill = {"running": True, "done": 0, "total": 0, "saved": 0, "started": int(time.time())}
 
     def job():
         c = db.connect(app.db_path)
         try:
             syms = market.liquid_symbols(c, n)
-            syms += market.small_symbols(c, exclude=set(syms))      # every other liquid-enough coin too, not a capped subset
+            syms += market.small_symbols(c, config.SMALL_N, exclude=set(syms))
             app.backfill["total"] = len(syms)
             for sym in syms:
                 got = None
@@ -800,59 +778,13 @@ def post_brain_opinion(conn, body, app):
     return {"opinion": first, "text": text}
 
 
-def post_gemini_key(conn, body, app):
-    k = str(body.get("key", "")).strip()
-    if k:
-        gemini.set_api_key(conn, k)                            # an empty key box means: keep the saved one
-    if "model" in body and str(body["model"]).strip():
-        db.set_setting(conn, "gemini_model", str(body["model"]).strip()[:80])
-    return {"ok": True, "has_key": gemini.has_key(conn), "model": gemini.model_name(conn)}
-
-
-def post_gemini_opinion(conn, body, app):
-    sym = str(body["symbol"]).upper()
-    r = conn.execute("SELECT * FROM scores WHERE symbol=?", (sym,)).fetchone()
-    cand = conn.execute("SELECT ts,close FROM candles WHERE symbol=? AND interval='5m' ORDER BY ts DESC LIMIT 1 OFFSET 1",
-                        (sym,)).fetchone()
-    if not r or not cand:
-        raise ValueError("No scan data for that coin yet.")
-    flow_row = conn.execute("SELECT buy_val, sell_val FROM trade_flow WHERE symbol=? AND minute>=? ORDER BY minute DESC",
-                            (sym, int(time.time()) - 900)).fetchall()
-    buy, sell = sum(x["buy_val"] for x in flow_row), sum(x["sell_val"] for x in flow_row)
-    flow_txt = f"{buy:.0f} bought vs {sell:.0f} sold (last 15 min)" if (buy or sell) else "not watched recently, unknown"
-    headlines = [n["title"] for n in news.news_for_symbol(conn, sym, limit=3) if int(time.time()) - n["ts"] < 86400]
-    snap = {"trend": r["trend"], "rsi": round(r["rsi"], 1) if r["rsi"] is not None else None,
-            "vol_ratio": round(r["vol_ratio"], 2) if r["vol_ratio"] is not None else None,
-            "ret_1h": round(r["ret_1h"], 2) if r["ret_1h"] is not None else None,
-            "ob_ratio": round(r["ob_ratio"], 2) if r["ob_ratio"] is not None else None,
-            "flow": flow_txt, "news": "; ".join(headlines) if headlines else None}
-    label, probs, text = gemini.opinion(conn, sym, snap)
-    res = {"symbol": sym, "candle_ts": cand["ts"], "price": cand["close"]}
-    scanner.record_prediction(conn, res, "gemini", gemini.model_name(conn), probs, ["Gemini: " + text[:300]])
-    return {"opinion": label, "text": text, "snapshot": snap}
-
-
 POST = {"/api/chat": post_chat, "/api/positions/add": post_pos_add, "/api/positions/close": post_pos_close,
         "/api/watch": post_watch, "/api/alerts/ack": post_ack, "/api/learning/train": post_train, "/api/learning/backfill": post_backfill,
         "/api/learning/approve": post_approve, "/api/learning/reject": post_reject,
         "/api/learning/rollback": post_rollback, "/api/backup": post_backup, "/api/settings": post_settings,
         "/api/brain/opinion": post_brain_opinion, "/api/momentum/settings": post_momentum_settings, "/api/currency": post_currency, "/api/alarms/add": post_alarm_add, "/api/alarms/delete": post_alarm_delete, "/api/alarms/clear": post_alarm_clear, "/api/tax/settings": post_tax_settings, "/api/guard/settings": post_guard, "/api/journal/set": post_journal, "/api/filters/add": post_filter_add,
         "/api/filters/delete": post_filter_delete, "/api/filters/alert": post_filter_alert, "/api/auto/settings": post_auto, "/api/prefs": post_prefs, "/api/telegram/test": post_tg_test, "/api/agent/settings": post_agent_settings, "/api/notif": post_notif, "/api/notif/test": post_notif_test, "/api/agent/approve": post_agent_approve,
-        "/api/agent/revoke": post_agent_revoke, "/api/agent/resume": post_agent_resume, "/api/agent/followed": post_agent_followed, "/api/positions/delete": post_pos_delete,
-        "/api/license/activate": post_license_activate, "/api/license/deactivate": post_license_deactivate, "/api/license/heartbeat": post_license_heartbeat,
-        "/api/gemini/key": post_gemini_key, "/api/gemini/opinion": post_gemini_opinion}
-
-
-def _safe_500(conn, path, e):
-    """An unexpected (not deliberately-raised) error. The real exception, which can contain file paths, SQL,
-    or internal details, goes only into Recent problems in Settings (already local-only). The person using the
-    app and anything that can see the HTTP response gets a short, safe message plus an id to find it by."""
-    eid = uuid.uuid4().hex[:8]
-    try:
-        db.add_issue(conn, "server", f"[{eid}] {path}: {e}")
-    except Exception:
-        pass
-    return f"Something went wrong handling this (id {eid}). See Settings \u2192 Recent problems for the detail."
+        "/api/agent/revoke": post_agent_revoke, "/api/agent/resume": post_agent_resume, "/api/agent/followed": post_agent_followed, "/api/positions/delete": post_pos_delete}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -882,7 +814,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 return self._json(200, GET[u.path](conn, urllib.parse.parse_qs(u.query), self.server))
             except Exception as e:
-                return self._json(500, {"error": _safe_500(conn, u.path, e)})
+                return self._json(500, {"error": str(e)})
             finally:
                 conn.close()
         rel = "index.html" if u.path in ("/", "") else u.path.lstrip("/")
@@ -913,9 +845,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             return self._json(200, POST[u.path](conn, body, self.server))
         except (ValueError, KeyError) as e:
-            return self._json(400, {"error": str(e)})          # a deliberate, written-for-the-user message: safe to show as-is
+            return self._json(400, {"error": str(e)})
         except Exception as e:
-            return self._json(500, {"error": _safe_500(conn, u.path, e)})
+            return self._json(500, {"error": str(e)})
         finally:
             conn.close()
 

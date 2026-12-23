@@ -3,8 +3,8 @@ import json
 import random
 import time
 
-from app import agent, db, market, server
-from tests.helpers import Base, make_candles
+from app import agent, db, server
+from tests.helpers import Base
 
 
 def put_price(conn, sym, p, ts=None):
@@ -20,10 +20,10 @@ def fake_assessment(sym="AAAUSDT", price=100.0, mood="risk-on", flow="ok", trend
             "plan": {"entry": price, "stop": price * 0.98, "t1": price * 1.04, "t2": price * 1.08}}
 
 
-def seed_obs(conn, days=6, coins=12, seed=1, good_win=0.85, bad_win=0.15, extra=None, now=None):
+def seed_obs(conn, days=6, coins=12, seed=1, good_win=0.85, bad_win=0.15, extra=None):
     """One observation per coin per hour over several days. Where flow=ok AND trend=ok the trade really wins; elsewhere it rarely does."""
     rnd = random.Random(seed)
-    now = int(now if now is not None else time.time())
+    now = int(time.time())
     n = days * 24
     for h in range(n):
         for c in range(coins):
@@ -67,12 +67,7 @@ class LearningTests(Base):
         self.assertEqual(agent.mine(self.conn, "a"), [])                                            # honest answer: no edge
 
     def test_too_little_time_or_data_gives_no_rules(self):
-        # A fixed anchor, not time.time(): with real wall-clock time, whether a 48-hour window of hourly
-        # observations touches 2 or 3 calendar days depends on what hour it happens to be when the suite runs,
-        # which intermittently let 3 days' worth through and let this find a spurious rule by chance.
-        import datetime
-        fixed_now = int(datetime.datetime(2025, 1, 15, 0, 30, 0, tzinfo=datetime.timezone.utc).timestamp())
-        seed_obs(self.conn, days=2, coins=12, now=fixed_now)                                        # 2 days is not enough variety
+        seed_obs(self.conn, days=2, coins=12)                                                       # 2 days is not enough variety
         self.assertEqual(agent.mine(self.conn, "a"), [])
 
     def test_a_rule_that_fails_on_newer_data_is_rejected(self):
@@ -223,7 +218,7 @@ class TraderTests(Base):
         db.set_setting(self.conn, "agent_approved", 1)
         now = int(time.time()); agent.cycle(self.conn, [fake_assessment()], now=now)
         buy = self.conn.execute("SELECT * FROM alerts WHERE kind='trader_buy'").fetchone()
-        self.assertIn("Setup spotted: AAAUSDT", buy["title"]); self.assertEqual(buy["acked"], 0)
+        self.assertIn("BUY AAAUSDT", buy["title"]); self.assertEqual(buy["acked"], 0)
         sig = self.conn.execute("SELECT * FROM agent_signals WHERE action='BUY'").fetchone()
         self.assertGreater(sig["qty_user"], 0)
         self.assertLessEqual(sig["qty_user"] * 100 * 90, 50000 * 0.25 + 1)                           # never more than 25% of your budget
@@ -258,34 +253,3 @@ class TraderTests(Base):
             agent.save_settings(self.conn, {"risk_pct": 40})
         with self.assertRaises(ValueError):
             agent.followed(self.conn, 999)
-
-
-class BootstrapTests(Base):
-    def load(self, coins=4, days=14):
-        n = days * 288 + 60
-        market.store_candles(self.conn, "BTCUSDT", make_candles(n, seed=1, vol=0.01))
-        for i in range(coins):
-            market.store_candles(self.conn, f"C{i}USDT", make_candles(n, seed=i + 10, vol=0.012))
-
-    def test_bootstrap_turns_saved_candles_into_judged_observations(self):
-        self.load()
-        r = agent.bootstrap(self.conn)
-        self.assertGreater(r["done"], 300)                                                         # enough to mine from, immediately
-        n_days = len({row[0] // 86400 for row in self.conn.execute("SELECT ts FROM agent_obs")})
-        self.assertGreaterEqual(n_days, agent.MIN_DAYS_DATA)
-        for row in self.conn.execute("SELECT a_out, b_out, feats FROM agent_obs LIMIT 20"):
-            self.assertTrue(row["a_out"] or row["b_out"])                                          # every kept row is judged
-            toks = json.loads(row["feats"])
-            self.assertTrue(any(t.startswith("trend=") for t in toks))
-            self.assertFalse(any(t.startswith("book=") or t.startswith("flow=") for t in toks))     # never guessed
-
-    def test_bootstrap_runs_once_and_mining_can_use_its_data(self):
-        self.load()
-        first = agent.bootstrap(self.conn)
-        again = agent.bootstrap(self.conn)
-        self.assertEqual(again, {"done": 0, "reason": "already bootstrapped"})
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM agent_obs").fetchone()[0], first["done"])
-        agent.mine(self.conn, "a")                                                                  # should run without error on real, honest data
-
-    def test_bootstrap_with_no_candles_says_so(self):
-        self.assertEqual(agent.bootstrap(self.conn), {"done": 0, "reason": "no saved candles yet \u2014 run a backfill first"})

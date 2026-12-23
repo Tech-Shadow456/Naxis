@@ -74,7 +74,7 @@ class Monitor:
     def pick_coins(self, conn):
         """Big liquid coins + watchlist + positions every minute; small coins in rotation (a few per minute)."""
         big = tier2_symbols(conn)
-        small = [s for s in market.small_symbols(conn, exclude=set(big))]   # every liquid-enough coin, not just a capped subset
+        small = [s for s in market.small_symbols(conn, config.SMALL_N, exclude=set(big))]
         if small:
             k = self.small_cursor % len(small)
             part = (small + small)[k:k + config.SMALL_PER_CYCLE]
@@ -125,10 +125,7 @@ class Monitor:
         self.extra_watch = {k: v for k, v in self.extra_watch.items() if v > now}
         core += list(self.extra_watch)
         core = list(dict.fromkeys(core))
-        # The full tradeable universe, not just the top 30 -- this only changes how long a quiet coin's turn takes
-        # to come back around (the pool is bigger), not how much work happens per 10-second tick (still `limit` coins).
-        all_liquid = market.liquid_symbols(conn) + market.small_symbols(conn)
-        rest = [s for s in all_liquid if s not in core]
+        rest = [s for s in market.liquid_symbols(conn, 30) if s not in core]
         pick = core[:6]
         room = limit - len(pick)
         if rest and room > 0:
@@ -219,7 +216,6 @@ class Monitor:
         risk.check_alert(conn, now)
 
     def agent_learn_cycle(self, conn):
-        agent.bootstrap(conn)        # no-op after the first run; safety net for installs that backfilled before this existed
         agent.learn(conn)
 
     def maybe_predict(self, conn, res, meta, mid, ob, extra, an=None):

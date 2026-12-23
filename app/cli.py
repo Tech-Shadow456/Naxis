@@ -13,7 +13,7 @@ HELP = """NAXIS commands (run from the NAXIS folder):
   python -m app.cli source              show data sources;  source prices|candles coindcx|binance  to change
   python -m app.cli coin SYMBOL         explain why a coin has (or lacks) a chart, e.g. coin QUSDT
   python -m app.cli coin SYMBOL         show everything NAXIS knows about one coin (for example QUSDT)
-  python -m app.cli backfill [N]        download real recent candles for the N most liquid coins (default 50) + every other liquid-enough small coin
+  python -m app.cli backfill [N]        download real recent candles for the N most liquid coins (default 30)
   python -m app.cli news                download news once
   python -m app.cli train               train candidate models and compare them with the baseline (takes minutes)
   python -m app.cli models              list models and experiments
@@ -45,7 +45,7 @@ def cmd_backfill(n):
     rows, bad = c.tickers()
     market.store_tickers(conn, rows)
     syms = market.liquid_symbols(conn, n)
-    syms += market.small_symbols(conn, exclude=set(syms))      # every other liquid-enough coin too (Binance, KuCoin, MEXC feeds), not a capped subset
+    syms += market.small_symbols(conn, config.SMALL_N, exclude=set(syms))      # small coins too (Binance, KuCoin, MEXC feeds)
     print(f"{len(rows)} pairs found via {c.last_price_source} ({bad} invalid skipped). "
           f"Downloading candles for {len(syms)} coins (liquid + small).")
     ok, last_err = 0, None
@@ -72,11 +72,6 @@ def cmd_backfill(n):
         print("\nNothing saved. Run:  python3 -m app.cli diagnose   and send the output to Claude.")
     else:
         print(f"Done. {ok} coins saved. Next: python3 -m app.cli train")
-        from . import agent
-        r = agent.bootstrap(conn)
-        if r.get("done"):
-            print(f"NAXIS Trader: replayed this saved history into {r['done']} judged observations across {r['coins']} coins, "
-                  f"so it can start looking for rules now instead of waiting weeks. Run:  python3 -m app.cli run")
 
 
 def show_train(res):
@@ -120,7 +115,7 @@ def main(argv=None):
             db.set_setting(conn, a[1] + "_source", a[2])
         print("prices from:", db.get_setting(conn, "price_source", "coindcx"), "| candles from:", db.get_setting(conn, "candle_source", "binance"))
     elif cmd == "backfill":
-        cmd_backfill(int(a[1]) if len(a) > 1 else config.TOP_N)
+        cmd_backfill(int(a[1]) if len(a) > 1 else 30)
     elif cmd == "news":
         conn = db.init_db()
         print("new items: %s, failed feeds: %s" % news.fetch_all(conn))

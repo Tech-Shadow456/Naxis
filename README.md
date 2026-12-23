@@ -71,7 +71,7 @@ Replace 1 with the model number you choose. To undo later: `python3 -m app.cli r
 If it says permission denied: `chmod +x run.sh` and try again. Then open Firefox at http://127.0.0.1:8000
 Stop with Ctrl+C in the terminal. NAXIS never starts by itself.
 
-While running it: checks all coins every 15 s (every 5 s if you hold a position), analyses the ~50 most liquid coins
+While running it: checks all coins every 15 s (every 5 s if you hold a position), analyses the ~30 most liquid coins
 every minute, downloads news every 10 minutes, judges old predictions, and makes a daily backup.
 
 ## 8. Using the dashboard
@@ -265,7 +265,7 @@ Phone app and PC program: just open them. Everything is set up from screens. For
 
 ## 29. Final version: order flow, setups, lab, safety and polish
 - **Setup tab (coin page):** a Go / Caution / Avoid light, a 0-100 setup score and an 11-point checklist (trend, 1-hour trend, momentum, order book, real buying vs selling, volume, liquidity zones, spread, market mood, RSI, plan after fees), plus a plan with entry, stop and two targets with fees counted. It is a checklist, not a prediction. Home, Setups ranks the biggest coins.
-- **Order flow tab:** real trades split into buyer-started and seller-started, volume delta over 5, 15 and 60 minutes, large-trade alerts, order book wall history (a wall that vanishes while price stays away is flagged as likely fake). NAXIS watches your positions, alarm coins, fresh momentum coins, your watchlist, the coin you have open, and then rotates through every other liquid-enough coin, not just a top handful (a few more coins every 10 seconds, so a quiet coin's turn takes longer to come back around but nothing tradeable is permanently skipped). Chart: ƒx adds **Liquidity zones + sweeps** (24h high/low, swing highs and lows, equal highs and lows, round numbers, with ▲ ▼ marks on sweeps) and **Volume delta (CVD)**. Sweeps, large trades and pulled walls appear in Home, Activity, and alert you for watched coins.
+- **Order flow tab:** real trades split into buyer-started and seller-started, volume delta over 5, 15 and 60 minutes, large-trade alerts, order book wall history (a wall that vanishes while price stays away is flagged as likely fake). NAXIS watches your positions, alarm coins, fresh momentum coins, your watchlist, the coin you have open and rotates through the top 30 by volume (a few coins every 10 seconds). Chart: ƒx adds **Liquidity zones + sweeps** (24h high/low, swing highs and lows, equal highs and lows, round numbers, with ▲ ▼ marks on sweeps) and **Volume delta (CVD)**. Sweeps, large trades and pulled walls appear in Home, Activity, and alert you for watched coins.
 - **Market mood** (Home tile and ticker tape): risk-on, risk-off, quiet or mixed, from Bitcoin and market breadth. A falling Bitcoin caps a setup at Caution.
 - **Scanner:** pick conditions (24h change, volume, spread, RSI, volume vs normal, buyers in book, NAXIS score, 5-minute gain, trend), run, save, and get an alert when a new coin starts matching.
 - **Lab:** **Backtest** (momentum rule, sweep reclaim, oversold bounce) replays saved candles with the +4% before -2% test and fees; **Auto paper account** follows your chosen signals with proper risk sizing; **Calibration** checks whether NAXIS's percentages are honest.
