@@ -555,6 +555,10 @@ def api_license(conn, qs, app):
     return license.status(conn)
 
 
+def post_license_heartbeat(conn, body, app):
+    return license.heartbeat(conn)
+
+
 def api_gemini(conn, qs, app):
     return {"has_key": gemini.has_key(conn), "model": gemini.model_name(conn)}
 
@@ -835,7 +839,7 @@ POST = {"/api/chat": post_chat, "/api/positions/add": post_pos_add, "/api/positi
         "/api/brain/opinion": post_brain_opinion, "/api/momentum/settings": post_momentum_settings, "/api/currency": post_currency, "/api/alarms/add": post_alarm_add, "/api/alarms/delete": post_alarm_delete, "/api/alarms/clear": post_alarm_clear, "/api/tax/settings": post_tax_settings, "/api/guard/settings": post_guard, "/api/journal/set": post_journal, "/api/filters/add": post_filter_add,
         "/api/filters/delete": post_filter_delete, "/api/filters/alert": post_filter_alert, "/api/auto/settings": post_auto, "/api/prefs": post_prefs, "/api/telegram/test": post_tg_test, "/api/agent/settings": post_agent_settings, "/api/notif": post_notif, "/api/notif/test": post_notif_test, "/api/agent/approve": post_agent_approve,
         "/api/agent/revoke": post_agent_revoke, "/api/agent/resume": post_agent_resume, "/api/agent/followed": post_agent_followed, "/api/positions/delete": post_pos_delete,
-        "/api/license/activate": post_license_activate, "/api/license/deactivate": post_license_deactivate,
+        "/api/license/activate": post_license_activate, "/api/license/deactivate": post_license_deactivate, "/api/license/heartbeat": post_license_heartbeat,
         "/api/gemini/key": post_gemini_key, "/api/gemini/opinion": post_gemini_opinion}
 
 

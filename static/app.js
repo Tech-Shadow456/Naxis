@@ -770,7 +770,9 @@ let hiddenAt = 0; document.addEventListener("visibilitychange", () => { if (docu
 // ------------------------------------------------------------------ license: trial ended -> full-screen lock until a key is entered
 async function checkLicense() {
   try {
-    const lic = await api("/api/license");
+    // The trial only spends time while this tab is actually visible -- a heartbeat IS the time being spent,
+    // so this only fires when the person can see the app, never while it's backgrounded or just installed and idle.
+    const lic = await api(document.visibilityState == "visible" ? "/api/license/heartbeat" : "/api/license");
     $("#plock").hidden = !!lic.pro;
     if (!lic.pro) $("#plockdid").textContent = lic.device_id;
   } catch (e) { /* if NAXIS itself is unreachable, poll() already shows that; don't also paywall-lock on a network hiccup */ }

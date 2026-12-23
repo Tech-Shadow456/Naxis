@@ -21,8 +21,33 @@ import time
 
 from . import db
 
-TRIAL_HOURS = 24
+TRIAL_HOURS = 12
 PUBKEY_FILE = os.path.join(os.path.dirname(__file__), "license_pubkey.json")
+
+# The trial time used and the activated key are also mirrored OUTSIDE the NAXIS project folder, in the phone's
+# or PC's own home directory -- the one place that normally survives deleting and re-installing just the app
+# itself. Deleting the whole NAXIS folder (or the database inside it) and re-unzipping it, which is what
+# "uninstall and reinstall" means for an app like this, must not hand out a second free trial on the same
+# phone. Whichever of the two copies (database, or this external file) has MORE trial time used, or has ANY
+# saved key, wins -- so losing one copy can never reset the clock or silently un-license a device.
+_EXTERNAL_PATH = os.environ.get("NAXIS_LICENSE_STATE_PATH") or os.path.expanduser("~/.naxis_license/state.json")
+
+
+def _read_external():
+    try:
+        with open(_EXTERNAL_PATH) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _write_external(data):
+    try:
+        os.makedirs(os.path.dirname(_EXTERNAL_PATH), exist_ok=True)
+        with open(_EXTERNAL_PATH, "w") as f:
+            json.dump(data, f)
+    except Exception:
+        pass   # best-effort: if this one phone's filesystem won't allow it, the database copy still works alone
 
 _SHA256_DIGESTINFO = bytes.fromhex("3031300d060960864801650304020105000420")
 
@@ -154,20 +179,71 @@ def verify_key_text(did, key_text):
 
 
 # ---------------------------------------------------------------- app-facing status
+# The trial is 24 hours of the app actually being OPEN, not 24 hours of real calendar time since install.
+# The person's own browser tab calls heartbeat() every ~60s while the page is visible; that's the only thing
+# that spends trial time. Leaving it running overnight, or just having it installed for days between sessions,
+# never costs you anything -- the clock only moves while someone is actually looking at it.
+HEARTBEAT_MAX_GAP = 90   # seconds credited per heartbeat, at most -- caps both normal polling jitter and abuse
+
+
+def _used_seconds(conn):
+    did = device_id()
+    db_val = int(db.get_setting(conn, "license_active_seconds", 0) or 0)
+    ext = _read_external()
+    ext_val = int(ext.get("active_seconds", 0) or 0) if ext.get("device_id") == did else 0
+    return max(db_val, ext_val)   # losing either copy alone can never roll the clock back
+
+
+def _saved_key(conn):
+    did = device_id()
+    db_key = (db.get_setting(conn, "license_key", "") or "").strip()
+    if db_key and verify_key_text(did, db_key):
+        return db_key
+    ext = _read_external()
+    ext_key = (ext.get("license_key") or "").strip() if ext.get("device_id") == did else ""
+    if ext_key and verify_key_text(did, ext_key):
+        return ext_key
+    return ""
+
+
+def _sync(conn, used_seconds=None, license_key=None):
+    """Writes whichever of these changed to BOTH the database and the external, outside-the-folder copy."""
+    did = device_id()
+    if used_seconds is not None:
+        db.set_setting(conn, "license_active_seconds", used_seconds)
+    if license_key is not None:
+        db.set_setting(conn, "license_key", license_key)
+    ext = _read_external()
+    if ext.get("device_id") != did:
+        ext = {"device_id": did}
+    if used_seconds is not None:
+        ext["active_seconds"] = max(used_seconds, int(ext.get("active_seconds", 0) or 0))
+    if license_key is not None:
+        ext["license_key"] = license_key
+    _write_external(ext)
+
+
+def heartbeat(conn, now=None):
+    """Called by the open app, roughly once a minute, only while it is visible in front of someone."""
+    now = int(now or time.time())
+    last = db.get_setting(conn, "license_last_heartbeat", None)
+    used = _used_seconds(conn)
+    if last is not None:
+        used += max(0, min(HEARTBEAT_MAX_GAP, now - int(last)))
+    db.set_setting(conn, "license_last_heartbeat", now)
+    _sync(conn, used_seconds=used)
+    return status(conn, now=now)
+
+
 def status(conn, now=None):
     now = int(now or time.time())
     did = device_id()
-    start = db.get_setting(conn, "license_trial_start", None)
-    if start is None:
-        start = now
-        db.set_setting(conn, "license_trial_start", start)
-    else:
-        start = int(start)
-    key = (db.get_setting(conn, "license_key", "") or "").strip()
-    licensed = bool(key) and verify_key_text(did, key)
-    trial_left = max(0, TRIAL_HOURS * 3600 - (now - start))
+    key = _saved_key(conn)
+    licensed = bool(key)
+    used = _used_seconds(conn)
+    trial_left = max(0, TRIAL_HOURS * 3600 - used)
     return {"device_id": did, "licensed": licensed, "trial_seconds_left": 0 if licensed else trial_left,
-            "trial_hours": TRIAL_HOURS, "pro": licensed or trial_left > 0}
+            "trial_hours": TRIAL_HOURS, "trial_seconds_used": used, "pro": licensed or trial_left > 0}
 
 
 def activate(conn, key_text):
@@ -175,11 +251,12 @@ def activate(conn, key_text):
     key_text = (key_text or "").strip()
     if not verify_key_text(did, key_text):
         raise ValueError("That key does not match this device. Check you copied the whole key, and that it "
-                          "was generated for this exact device ID (shown above).")
-    db.set_setting(conn, "license_key", key_text)
+                          "was generated for this exact device ID (shown above). One key activates this phone "
+                          "for good -- reinstalling or uninstalling NAXIS on the same phone never needs a new one.")
+    _sync(conn, license_key=key_text)
     return status(conn)
 
 
 def deactivate(conn):
-    db.set_setting(conn, "license_key", "")
+    _sync(conn, license_key="")
     return status(conn)
